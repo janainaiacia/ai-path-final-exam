@@ -34,4 +34,10 @@ The exam requires loading the provided recipe dataset into a database. Before I 
 
 ## After I build it
 
-Leave this section blank until Docker starts Postgres and Flyway creates the table.
+Built on 2026-11-30.
+
+- `docker compose up -d` started Postgres, and Flyway ran only after Postgres was healthy. Flyway applied V1 and wrote it in `flyway_schema_history`.
+- The `recipes` table has all the columns, and the `vector` and `pg_trgm` extensions are on.
+- I added a test row, stopped everything with `docker compose down`, and started it again. The row was still there, and Flyway said "Schema is up to date. No migration necessary." So it does not apply V1 again.
+- The first start failed: port 5432 was already used by another Postgres on my machine, from another project. Now the port on my machine is 5433, and it can be changed in `.env`. Inside Docker, the services still use 5432.
+- I made `embedding` required (`NOT NULL`). Every recipe I store must have an embedding, so a recipe without one cannot be saved by mistake.
