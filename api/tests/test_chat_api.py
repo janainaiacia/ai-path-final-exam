@@ -1,0 +1,116 @@
+"""Spec 006: the endpoints and the chat tables, on the test database. The model is fake."""
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+
+from chat_api import create_app
+from fakes import FakeModel, FakeTools
+from store import make_title
+
+
+@pytest.fixture
+def client_for(db_url):
+    def make(*labels):
+        async def connect():
+            return await psycopg.AsyncConnection.connect(db_url, autocommit=True)
+
+        tools = FakeTools()
+        return TestClient(create_app(connect, FakeModel(*labels), tools)), tools
+
+    return make
+
+
+NEW = {"kind": "new", "refers_to": [], "count": None}
+
+
+def chat(client, session_id, message):
+    response = client.post("/chat", json={"session_id": session_id, "message": message})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_post_sessions_returns_an_id_made_by_postgres(client_for):
+    client, _ = client_for()
+    response = client.post("/sessions")
+    assert response.status_code == 201
+    assert len(response.json()["id"]) == 36
+
+
+def test_chat_with_an_unknown_session_is_404(client_for):
+    client, _ = client_for()
+    response = client.post("/chat", json={"session_id": "00000000-0000-0000-0000-000000000000", "message": "hi"})
+    assert response.status_code == 404
+
+
+def test_new_returns_cards_and_saves_what_was_shown(client_for):
+    client, _ = client_for(NEW)
+    session = client.post("/sessions").json()["id"]
+    body = chat(client, session, "chicken cacciatore")
+    assert body["kind"] == "new"
+    assert [c["title"] for c in body["cards"]] == ["Chicken Cacciatore", "Simple Chicken Cacciatore", "Carl'S Chicken Cacciatore"]
+    assert body["recipe"] is None
+    assert [s["name"] for s in body["steps"]] == ["read the message", "search recipes", "write the reply"]
+
+    messages = client.get(f"/sessions/{session}/messages").json()
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[0]["kind"] == "new"
+    assert [c["position"] for c in messages[1]["cards"]] == [1, 2, 3]
+
+
+def test_refine_leaves_out_what_was_shown_and_new_starts_again(client_for):
+    client, tools = client_for(NEW, {"kind": "refine", "refers_to": [], "count": None}, NEW)
+    session = client.post("/sessions").json()["id"]
+    chat(client, session, "chicken cacciatore")
+    body = chat(client, session, "give me more")
+    assert tools.searches[1]["leave_out_ids"] == [4280, 121648, 384224]
+    assert [c["id"] for c in body["cards"]] == [7, 8]
+
+    chat(client, session, "now a dessert")
+    assert tools.searches[2]["leave_out_ids"] == []
+
+
+def test_confirm_returns_the_full_recipe_with_notes(client_for):
+    client, tools = client_for(NEW, {"kind": "confirm", "refers_to": [121648], "count": None})
+    session = client.post("/sessions").json()["id"]
+    chat(client, session, "chicken cacciatore")
+    body = chat(client, session, "the second one")
+    assert body["cards"] is None
+    assert body["recipe"]["title"] == "Simple Chicken Cacciatore"
+    assert body["recipe"]["notes"] == ["Can also use thighs."]
+    assert len(tools.searches) == 1
+
+
+def test_compare_and_other_return_only_the_reply(client_for):
+    client, _ = client_for(NEW, {"kind": "compare", "refers_to": [], "count": None}, {"kind": "other", "refers_to": [], "count": None})
+    session = client.post("/sessions").json()["id"]
+    chat(client, session, "chicken cacciatore")
+    for message in ("which one is faster?", "thanks!"):
+        body = chat(client, session, message)
+        assert body["reply"] and body["cards"] is None and body["recipe"] is None
+
+
+def test_the_session_list_has_titles_and_hides_empty_chats(client_for):
+    client, _ = client_for(NEW, NEW)
+    empty = client.post("/sessions").json()["id"]
+    first = client.post("/sessions").json()["id"]
+    chat(client, first, "Hola, busco una cena italiana que sea baja en carbohidratos para esta noche")
+    second = client.post("/sessions").json()["id"]
+    chat(client, second, "chicken cacciatore")
+
+    listed = client.get("/sessions").json()
+    assert [s["id"] for s in listed] == [second, first]
+    assert empty not in [s["id"] for s in listed]
+    assert listed[1]["title"] == "Hola, busco una cena italiana que sea baja en carbohidratos…"
+    assert listed[0]["title"] == "chicken cacciatore"
+
+
+def test_make_title_cuts_at_60_characters():
+    assert make_title("short") == "short"
+    long = "a" * 80
+    assert len(make_title(long)) == 60 and make_title(long).endswith("…")
+
+
+def test_messages_of_an_unknown_session_is_404(client_for):
+    client, _ = client_for()
+    assert client.get("/sessions/00000000-0000-0000-0000-000000000000/messages").status_code == 404

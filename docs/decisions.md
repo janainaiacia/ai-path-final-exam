@@ -186,3 +186,37 @@ Each decision says:
 - **Decision:** the official Python SDK, version 2.3.0, with `MCPServer`.
 - **Why:** it is the current version. Its `Client` can also connect to the server in the same process, so the tests go through the real MCP protocol without starting a container.
 - **Spec:** 005
+
+## Step 006 — The chat API and the graph
+
+### A fixed LangGraph graph, where the model chooses the path
+
+- **Decision:** the graph is read the message, then the work for that `kind`, then the reply. The model labels the message, and the code decides what runs.
+- **Why:** my strict rules do not depend on the model, it costs fewer tokens, and Langfuse can draw the graph from each trace.
+- **Not chosen:** a supervisor model with tools that chooses freely on each turn.
+- **Spec:** 006
+
+### The conversation lives in Postgres
+
+- **Decision:** three tables: sessions, messages, and shown recipes. The graph state is built new for each message from them. No LangGraph checkpointer.
+- **Why:** a restart loses nothing, an old chat can be opened again, and the model receives only the messages since the latest `new`.
+- **Spec:** 006
+
+### The chat title is the first message
+
+- **Decision:** the first message of a chat, cut at 60 characters, is its title in the session list.
+- **Why:** free, the same every time, and in the person's language.
+- **Not chosen:** a title written by the model, or the title of the picked recipe. The first costs a model call, and many chats never pick a recipe.
+- **Spec:** 006
+
+### One chat model with a fallback from another company
+
+- **Decision:** `deepseek/deepseek-v4.1-flash`, with `google/gemini-3.1-flash-lite` as the fallback, through OpenRouter's model list. Temperature 0 to decide, 0.5 for the reply.
+- **Why:** cheap, good in Spanish and Portuguese, and a problem at one company does not stop the chat.
+- **Spec:** 006
+
+### The number of recipes comes from the read-the-message call
+
+- **Decision:** the call returns `count`, the number the person asked for, or nothing. The default is 3, and the most is 20.
+- **Why:** the spec returned "that many" when the person names a number, but no field carried it.
+- **Spec:** 006

@@ -1,0 +1,132 @@
+"""Spec 006: the chat tables. The conversation lives in Postgres, not in the model or in memory."""
+
+from collections.abc import Awaitable, Callable
+from uuid import UUID
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+Connect = Callable[[], Awaitable[psycopg.AsyncConnection]]
+
+TITLE_LENGTH = 60
+
+
+def make_title(message: str) -> str:
+    """The first message, cut at 60 characters, with "…" when it was cut."""
+    text = " ".join(message.split())
+    return text if len(text) <= TITLE_LENGTH else text[: TITLE_LENGTH - 1].rstrip() + "…"
+
+
+class Store:
+    def __init__(self, connect: Connect):
+        self._connect = connect
+
+    async def create_session(self) -> UUID:
+        async with await self._connect() as conn:
+            row = await (await conn.execute("INSERT INTO sessions DEFAULT VALUES RETURNING id")).fetchone()
+        return row[0]
+
+    async def load_turn(self, session_id: UUID) -> dict | None:
+        """What the graph needs for one turn: the messages and the recipes since the latest "new"."""
+        async with await self._connect() as conn:
+            session = await (
+                await conn.execute("SELECT part_start, this_meal FROM sessions WHERE id = %s", (session_id,))
+            ).fetchone()
+            if session is None:
+                return None
+            part_start = session[0] or 0
+            history = await (
+                await conn.execute(
+                    "SELECT role, content FROM messages WHERE session_id = %s AND id >= %s ORDER BY id",
+                    (session_id, part_start),
+                )
+            ).fetchall()
+            shown = await (
+                await conn.execute(
+                    "SELECT recipe_id, title, position, message_id FROM shown_recipes "
+                    "WHERE session_id = %s AND message_id > %s ORDER BY message_id, position",
+                    (session_id, part_start),
+                )
+            ).fetchall()
+        shown = [{"recipe_id": r[0], "title": r[1], "position": r[2], "message_id": r[3]} for r in shown]
+        latest = max((r["message_id"] for r in shown), default=None)
+        return {
+            "history": [{"role": r[0], "content": r[1]} for r in history],
+            "shown": shown,
+            "latest_list": [r for r in shown if r["message_id"] == latest],
+            "this_meal": session[1],
+        }
+
+    async def save_turn(self, session_id: UUID, message: str, kind: str, reply: str, cards: list[dict]) -> int:
+        """Save the message, the reply, and the recipes it showed, all together."""
+        async with await self._connect() as conn, conn.transaction():
+            user_id = (
+                await (
+                    await conn.execute(
+                        "INSERT INTO messages (session_id, role, content, kind) VALUES (%s, 'user', %s, %s) RETURNING id",
+                        (session_id, message, kind),
+                    )
+                ).fetchone()
+            )[0]
+            await conn.execute(
+                "UPDATE sessions SET title = COALESCE(title, %s) WHERE id = %s", (make_title(message), session_id)
+            )
+            if kind == "new":
+                # A new topic: "since the latest new" starts here, and the rules of the meal start again.
+                await conn.execute(
+                    "UPDATE sessions SET part_start = %s, this_meal = %s WHERE id = %s",
+                    (user_id, Jsonb({}), session_id),
+                )
+            reply_id = (
+                await (
+                    await conn.execute(
+                        "INSERT INTO messages (session_id, role, content) VALUES (%s, 'assistant', %s) RETURNING id",
+                        (session_id, reply),
+                    )
+                ).fetchone()
+            )[0]
+            async with conn.cursor() as cur:
+                await cur.executemany(
+                    "INSERT INTO shown_recipes (session_id, message_id, recipe_id, position, title) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    [(session_id, reply_id, c["id"], c["position"], c["title"]) for c in cards],
+                )
+        return reply_id
+
+    async def list_sessions(self) -> list[dict]:
+        """The chats with at least one message, newest first."""
+        async with await self._connect() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT s.id, s.title, max(m.created_at) AS last_message_at "
+                    "FROM sessions s JOIN messages m ON m.session_id = s.id "
+                    "GROUP BY s.id, s.title ORDER BY last_message_at DESC"
+                )
+            ).fetchall()
+        return [{"id": r[0], "title": r[1], "last_message_at": r[2]} for r in rows]
+
+    async def list_messages(self, session_id: UUID) -> list[dict] | None:
+        """The messages of one chat in order. Each reply brings the cards it showed."""
+        async with await self._connect() as conn:
+            if await (await conn.execute("SELECT 1 FROM sessions WHERE id = %s", (session_id,))).fetchone() is None:
+                return None
+            messages = await (
+                await conn.execute(
+                    "SELECT id, role, content, kind, created_at FROM messages WHERE session_id = %s ORDER BY id",
+                    (session_id,),
+                )
+            ).fetchall()
+            shown = await (
+                await conn.execute(
+                    "SELECT message_id, recipe_id, position, title FROM shown_recipes "
+                    "WHERE session_id = %s ORDER BY message_id, position",
+                    (session_id,),
+                )
+            ).fetchall()
+        cards: dict[int, list[dict]] = {}
+        for message_id, recipe_id, position, title in shown:
+            cards.setdefault(message_id, []).append({"position": position, "id": recipe_id, "title": title})
+        return [
+            {"id": m[0], "role": m[1], "content": m[2], "kind": m[3], "created_at": m[4], "cards": cards.get(m[0], [])}
+            for m in messages
+        ]

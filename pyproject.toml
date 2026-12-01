@@ -1,5 +1,5 @@
 [tool.pytest.ini_options]
-# "loader" and "mcp" are on the path so their own modules (cleaner, load, recipe_server)
-# import by name, as they do inside their containers.
-pythonpath = [".", "loader", "mcp"]
-testpaths = ["common/tests", "loader/tests", "mcp/tests"]
+# "loader", "mcp", and "api" are on the path so their own modules (cleaner, recipe_server,
+# chat_api, ...) import by name, as they do inside their containers.
+pythonpath = [".", "loader", "mcp", "api"]
+testpaths = ["common/tests", "loader/tests", "mcp/tests", "api/tests"]

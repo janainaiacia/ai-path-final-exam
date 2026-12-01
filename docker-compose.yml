@@ -71,5 +71,22 @@ services:
       loader:
         condition: service_completed_successfully
 
+  # Spec 006: the chat API, with the orchestrator graph. Swagger is at /docs.
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    environment:
+      DATABASE_URL: *database-url
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      MCP_URL: http://mcp:8000/mcp
+    ports:
+      - "${API_HOST_PORT:-8080}:8000"
+    depends_on:
+      loader:
+        condition: service_completed_successfully
+      mcp:
+        condition: service_started
+
 volumes:
   pgdata:

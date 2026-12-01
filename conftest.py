@@ -70,3 +70,10 @@ def db(test_database):
             conn.execute(migration.read_text())
         yield conn
         conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+@pytest.fixture
+def db_url(db, test_database):
+    """The address of the test schema from `db`, for code that opens its own connections."""
+    schema = db.execute("SELECT current_schema()").fetchone()[0]
+    return make_conninfo(test_database, options=f"-c search_path={schema},public")
