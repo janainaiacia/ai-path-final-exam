@@ -1,0 +1,113 @@
+# Decisions
+
+This file keeps the decisions I made while building TastyAI, in one place. Each spec has its own "Decisions" section with the details. This file is the short list, so I can see them all together and use them in the architecture document.
+
+I add a decision when I build the step where I made it. When a decision changes, I do not delete it. I mark it as replaced and add the new one.
+
+Each decision says:
+
+- **Decision:** what I chose.
+- **Why:** the reason.
+- **Not chosen:** the other option I thought about, and why I did not take it.
+- **Spec:** where the details are.
+
+## Step 001 — Docker, Postgres, and Flyway
+
+### Postgres with pgvector, not a separate vector database
+
+- **Decision:** one Postgres database with the pgvector extension keeps the recipes and their embeddings.
+- **Why:** it does the same search by meaning, and the recipe data and the vectors stay in the same database, so there is one service to run and one place to query.
+- **Not chosen:** Qdrant, which the exam suggests. It would be a second database to start, fill, and keep in sync with Postgres.
+- **Spec:** 001
+
+### Flyway for the tables
+
+- **Decision:** Flyway runs in its own container and applies the SQL files in `db/migration`. Each change is a new file. I never edit a file that already ran.
+- **Why:** the app is in Python, and I do not want a second language just to create tables. Flyway remembers which files it applied, so a restart does not run them again.
+- **Not chosen:** creating the tables from the Python code. Then the loader and the API would both need to know the schema.
+- **Spec:** 001
+
+### Lists are `text[]`, not one long string
+
+- **Decision:** ingredients, steps, notes, and ingredient names use the Postgres type `text[]`.
+- **Why:** each item stays separate and in order, so the screen can number the steps without splitting text again.
+- **Not chosen:** one long text column, like the raw dataset.
+- **Spec:** 001
+
+### Every recipe must have an embedding
+
+- **Decision:** the `embedding` column is `NOT NULL`.
+- **Why:** a recipe without an embedding can never be found by the search, so it should not be in the table.
+- **Not chosen:** inserting the recipes first and adding the embeddings later. That needs a second pass over the table.
+- **Spec:** 001
+
+### Port 5433 on my machine
+
+- **Decision:** the port on my machine is set in `.env`, with 5433 as the default. Inside Docker, the services still use 5432.
+- **Why:** another Postgres already used 5432. On my machine, Homebrew Postgres also uses 5433, so my own `.env` uses 5434.
+- **Not chosen:** stopping my other databases.
+- **Spec:** 001
+
+## Step 002 — Clean recipes
+
+### Keep a recipe only when someone can cook from it
+
+- **Decision:** a recipe needs a real title, at least one ingredient, and steps with at least one cooking word, such as mix, bake, or stir. The words are a fixed list in the code.
+- **Why:** it is simple, gives the same answer every time, and needs no AI model. "Double recipe for more chicken." has no cooking word, so that row is dropped.
+- **Not chosen:** asking an AI model if each row is a recipe. It costs money, it is slow for millions of rows, and the answer can change.
+- **Spec:** 002
+
+### Steps and notes are kept apart
+
+- **Decision:** the directions become two lists, steps and notes. A note starts with a label ("Note:", "TIP:", "Variation:") or a suggestion ("You can…", "Can also…"). A recipe with only notes is dropped. Notes are saved in their own column, from `V1_1__add_recipe_notes.sql`.
+- **Why:** a step says how to cook. A note is a suggestion. They should not be shown as numbered steps, but the notes are still useful.
+- **Not chosen:** using the cooking words line by line. Many real steps have no cooking word, such as "Let stand until firm, about 30 minutes."
+- **Spec:** 002
+
+### Time and nutrition stay inside the steps
+
+- **Decision:** the cleaner does not pull "30 minutes" or calories into separate columns.
+- **Why:** most recipes in this dataset do not say their time or nutrition. Taking a phrase out of the steps would often be a guess.
+- **Spec:** 002
+
+## Step 003 — Load and embed the recipes
+
+### About 200K recipes, one row in every 8
+
+- **Decision:** the loader keeps one row in every 8, by id, until it has about 200K recipes, with one recipe per title.
+- **Why:** the dataset is grouped by website, so taking every 8th row gives recipes from all parts of it. Embedding all 2.2 million recipes would cost $8 or more of the $10 budget.
+- **Not chosen:** the first 200K rows, which come from only a few websites. Or 50K recipes, which would miss unusual dishes.
+- **Spec:** 003
+
+### The loader runs on every start, and only works when recipes are missing
+
+- **Decision:** it skips the ids already stored. When it reaches the end of the dataset, it writes one row in `load_state`, so the next start does not read the dataset again.
+- **Why:** a person testing the project only runs `docker compose up`. A load that stops halfway continues on the next start, without paying for the same embeddings twice.
+- **Spec:** 003
+
+### The embedding model is `openai/text-embedding-3-small`, through OpenRouter
+
+- **Decision:** the embedding text is the title, the ingredients, and the steps, cut at 8,000 characters. The notes are not sent.
+- **Why:** the model is cheap, and the recipes and the search words are both in English. A note such as "Can also use blueberries" would make a strawberry pie look like a blueberry pie.
+- **Spec:** 003
+
+### The loader reads the Parquet copy of the dataset
+
+- **Decision:** the loader reads the Parquet copy that Hugging Face makes automatically, in small groups of rows, without saving the dataset on disk.
+- **Why:** it has the same rows and ids as `RecipeNLG.csv`, but it is about 1 GB instead of 2.3 GB.
+- **Not chosen:** `load_dataset("Mahimas/recipenlg")`, the example on the dataset page. It downloads the whole CSV to the disk first. With `streaming=True` it would work, but it still reads the bigger CSV and needs a bigger library.
+- **Spec:** 003
+
+### The indexes are dropped before new inserts, and built again at the end
+
+- **Decision:** when the loader has new recipes to insert, it first drops the HNSW index and the title index. It builds them again when the load ends.
+- **Why:** inserting into a table that already has the HNSW index is much slower. This happens when a small load ran before, such as my 2,000-recipe trial.
+- **Not chosen:** keeping the indexes during the load.
+- **Spec:** 003
+
+### A backup file of the database
+
+- **Decision:** `scripts/backup-db.sh` saves the whole database in one file in `backups/`, and `scripts/restore-db.sh` puts it back. The `backups/` folder is not in Git.
+- **Why:** the recipes and their embeddings live in a Docker volume. If I delete the volume, loading again costs money and about 30 minutes. With the backup, a restore takes a few minutes and costs nothing.
+- **Not chosen:** committing the backup to Git. The file is too big.
+- **Spec:** 003

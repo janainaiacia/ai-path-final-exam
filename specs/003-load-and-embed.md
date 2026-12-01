@@ -37,6 +37,7 @@ The exam says not to embed the whole dataset at once, because it is huge and con
 ## Decisions
 
 - The loader skips a recipe when its dataset ID is already stored and generates embeddings only for missing IDs. A person testing the project starts Docker once and does not run the load manually.
+- The loader reads the Parquet copy of the dataset that Hugging Face makes automatically, not `RecipeNLG.csv`. It has the same rows, the same columns, and the same ids, but it is about half the size. The loader reads it in small groups of rows over the network and does not save the dataset on disk. Parquet is a file format that stores data by column and compresses it, a bit like a zipped table.
 - I chose the OpenRouter model `openai/text-embedding-3-small` because of its cost, about $0.02 per million tokens. The recipes are in English, and the search words must also be in English, so the search compares English with English.
 - I keep about 200K recipes with meaningful data, one per title, taken from different parts of the dataset.
 - I do not embed every clean recipe. That would be about 2.18 million recipes, $8 or more, and many hours. I also did not store every recipe and embed only some, because then I would need two kinds of search. 50K recipes would cover common dishes, but not unusual ones, so I keep about 200K.
@@ -65,4 +66,24 @@ Now the loader writes one row in `load_state` when it reaches the actual end of 
 
 ## After I build it
 
-The full load has not run yet. After it runs, I will write how many rows I kept, the counts from `load_state`, what it cost, and what surprised me.
+Built on 2026-12-01.
+
+- The loader is in `loader/`: `load.py` does the load, `embedder.py` calls OpenRouter, and `dataset.py` reads the dataset. It runs in Docker after Flyway.
+- First I ran a trial with a limit of 2,000 recipes. It took about 20 seconds, and OpenRouter showed less than one cent. That told me the full load would cost about $0.50, so it fit my $1 limit on the key.
+- The full load read the whole dataset and stopped at the end, so it wrote the row in `load_state`:
+
+  | Count | Number |
+  |---|---|
+  | read | 2,231,142 |
+  | in the sample | 278,893 |
+  | dropped by the cleaner | 1,376 |
+  | repeated title | 81,485 |
+  | stored | 196,032 |
+
+- It stored 196,032 recipes, a bit under 200K, as I expected. What surprised me is the repeated titles: 29% of the clean recipes in the sample had a title that was already stored.
+- 8,243 recipes have notes.
+- The load stopped once in the middle, at 157K recipes, because my internet went down for a few minutes. The retries did not cover that long. I started it again, and it continued with the missing ids, without paying again for the recipes already stored. This is the case the spec planned for.
+- The first index build after the load failed because of a Docker setting. I fixed it in `docker-compose.yml`. The next start found the row in `load_state`, did not read the dataset, and only built the two indexes.
+- Before inserting new recipes, the loader drops the two indexes, and builds them again at the end. Inserting into a table that already has the HNSW index is slower.
+- 30 tests pass: the cleaner, the retries and a wrong key, and the loader with a tiny fake dataset in a throwaway schema. They check the row in `load_state`, a load that stops halfway, the limit, and the indexes.
+- I can make a backup of the database with `scripts/backup-db.sh` and put it back with `scripts/restore-db.sh`. Then I do not lose the embeddings, and do not pay for them again, if I delete the Docker volume.

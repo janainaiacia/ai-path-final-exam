@@ -16,6 +16,9 @@ services:
       - "${POSTGRES_HOST_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # Postgres builds the HNSW index with parallel workers that share memory.
+    # Docker gives only 64 MB by default, and the build stops with "No space left on device".
+    shm_size: 2gb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -35,6 +38,20 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  # Spec 003: stores about 200K clean recipes with their embeddings.
+  # It runs on every start, but only works when recipes are missing, then it stops.
+  loader:
+    build: ./loader
+    environment:
+      DATABASE_URL: *database-url
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      RECIPE_LIMIT: ${RECIPE_LIMIT:-200000}
+      SAMPLE_EVERY: ${SAMPLE_EVERY:-8}
+      EMBED_CONCURRENCY: ${EMBED_CONCURRENCY:-6}
+    depends_on:
+      flyway:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:
