@@ -6,14 +6,16 @@ The loader runs on every start. It only does work when recipes are missing:
 """
 
 import logging
-import re
 from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 import psycopg
+from psycopg import sql
 
 from cleaner import CleanRecipe, clean_row
+from common.embedder import as_vector
+from common.text import title_key
 
 BATCH_SIZE = 32
 MAX_EMBED_CHARS = 8000
@@ -36,16 +38,6 @@ class Counts:
     in_sample: int = 0
     dropped_by_cleaner: int = 0
     repeated_title: int = 0
-
-
-def title_key(title: str) -> str:
-    """"Chicken Casserole!" and "chicken casserole" give the same key.
-
-    Small letters, no apostrophes, other punctuation becomes a space, no extra spaces.
-    """
-    text = title.lower().replace("'", "").replace("’", "")
-    text = re.sub(r"[\W_]+", " ", text)
-    return " ".join(text.split())
 
 
 def embedding_text(recipe: CleanRecipe) -> str:
@@ -166,8 +158,10 @@ def _load(conn, rows: Iterable[dict], embed: Embed, settings: Settings, stored: 
 
 
 def _drop_indexes(conn) -> None:
-    conn.execute("DROP INDEX IF EXISTS recipes_embedding_hnsw")
-    conn.execute("DROP INDEX IF EXISTS recipes_title_key_trgm")
+    # The schema is named, so only the indexes of the recipes table being loaded are dropped.
+    schema = conn.execute("SELECT current_schema()").fetchone()[0]
+    for index in ("recipes_embedding_hnsw", "recipes_title_key_trgm"):
+        conn.execute(sql.SQL("DROP INDEX IF EXISTS {}.{}").format(sql.Identifier(schema), sql.Identifier(index)))
 
 
 def _embed_group(embed: Embed, group: list[tuple[CleanRecipe, str]]):
@@ -180,15 +174,11 @@ def _insert(conn, group: list[tuple[CleanRecipe, str]], embeddings: list[list[fl
             "INSERT INTO recipes (id, title, title_key, ingredients, steps, notes, link, source, ner, embedding) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector) ON CONFLICT (id) DO NOTHING",
             [
-                (r.id, r.title, key, r.ingredients, r.steps, r.notes, r.link, r.source, r.ner, _vector(e))
+                (r.id, r.title, key, r.ingredients, r.steps, r.notes, r.link, r.source, r.ner, as_vector(e))
                 for (r, key), e in zip(group, embeddings)
             ],
         )
     return len(group)
-
-
-def _vector(numbers: list[float]) -> str:
-    return "[" + ",".join(repr(float(n)) for n in numbers) + "]"
 
 
 def _count_recipes(conn) -> int:

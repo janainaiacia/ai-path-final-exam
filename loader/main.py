@@ -7,7 +7,7 @@ import sys
 import psycopg
 
 from dataset import read_rows
-from embedder import AuthError, EmbeddingError, OpenRouterEmbedder
+from common.embedder import AuthError, EmbeddingError, OpenRouterEmbedder
 from load import Settings, run
 
 

@@ -74,3 +74,8 @@ class OpenRouterEmbedder:
         if len(embeddings) != len(texts) or any(len(e) != DIMENSIONS for e in embeddings):
             raise TemporaryError("the answer does not have one 1536-number embedding for each recipe")
         return embeddings
+
+
+def as_vector(numbers: list[float]) -> str:
+    """The text form that Postgres reads as a pgvector value: "[0.1,0.2,...]"."""
+    return "[" + ",".join(repr(float(n)) for n in numbers) + "]"

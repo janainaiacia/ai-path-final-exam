@@ -42,7 +42,9 @@ services:
   # Spec 003: stores about 200K clean recipes with their embeddings.
   # It runs on every start, but only works when recipes are missing, then it stops.
   loader:
-    build: ./loader
+    build:
+      context: .
+      dockerfile: loader/Dockerfile
     environment:
       DATABASE_URL: *database-url
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}

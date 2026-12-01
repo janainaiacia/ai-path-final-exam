@@ -3,7 +3,7 @@
 import json
 
 from cleaner import clean_row
-from load import MAX_EMBED_CHARS, Settings, embedding_text, run, title_key
+from load import MAX_EMBED_CHARS, Settings, embedding_text, run
 
 
 def dataset_row(recipe_id, title, steps=("Mix and bake for 1 hour at 350°.",), **changes):
@@ -40,11 +40,6 @@ class FakeDataset:
 
 
 # --- no database ---
-
-
-def test_title_key_ignores_case_punctuation_and_spaces():
-    assert title_key("Chicken Casserole!") == title_key("chicken   casserole") == "chicken casserole"
-    assert title_key("Mom's Apple-Pie") == "moms apple pie"
 
 
 def test_embedding_text_has_title_ingredients_and_steps_but_not_notes():

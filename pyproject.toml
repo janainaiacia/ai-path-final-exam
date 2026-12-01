@@ -1,0 +1,5 @@
+[tool.pytest.ini_options]
+# "loader" is on the path so the loader's own modules (cleaner, load) import by name,
+# as they do inside the loader container.
+pythonpath = [".", "loader"]
+testpaths = ["common/tests", "loader/tests"]

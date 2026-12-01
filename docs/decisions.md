@@ -111,3 +111,50 @@ Each decision says:
 - **Why:** the recipes and their embeddings live in a Docker volume. If I delete the volume, loading again costs money and about 30 minutes. With the backup, a restore takes a few minutes and costs nothing.
 - **Not chosen:** committing the backup to Git. The file is too big.
 - **Spec:** 003
+
+## Step 004 — Search by meaning
+
+### Shared code in `common/`
+
+- **Decision:** the title cleaning (`title_key`), the OpenRouter caller, the search, and the ingredient matching live in `common/`, a folder that the loader and the next steps import.
+- **Why:** the title lookup must clean the search words with the same code that the loader used for the stored titles. One copy cannot drift from another. It works like a class library referenced by two .NET projects.
+- **Not chosen:** copying the code into each service.
+- **Spec:** 004
+
+### First a title lookup, then the search by meaning
+
+- **Decision:** when the search words name a stored title, that recipe comes first, and the search by meaning fills the other places.
+- **Why:** with a typo, the search by meaning can miss the dish. "banana bred" scores only 0.27 by meaning against "Banana Bread", and the best result by meaning was "Floral Baby Cakes".
+- **Spec:** 004
+
+### A title is named only when the words match both ways
+
+- **Decision:** the `pg_trgm` score must be at least 0.6, and the search words and the title words must be the same, in any order, allowing typos and plurals.
+- **Why:** a score alone cannot tell a typo from a description. "chiken cacciatore" (0.75) is the dish "Chicken Cacciatore", but "quick italian chicken" (0.76) is not the dish "Italian Chicken".
+- **Not chosen:** one score limit, such as 0.8. It missed the typos and still matched some descriptions.
+- **Spec:** 004
+
+### A named recipe comes back even when the filters would leave it out
+
+- **Decision:** the avoid, must-have, and leave-out filters do not apply to the title lookup. The result says which avoided ingredient the named recipe has.
+- **Why:** when the person names a recipe, they are asking for it. The flag lets the reply warn them instead of hiding the recipe.
+- **Spec:** 004
+
+### Avoid and must-have use word matching, also inside a longer word
+
+- **Decision:** the filters look in the ingredient names and the ingredient lines. A word counts inside a longer word: "nuts" finds "walnuts", and "milk" finds "buttermilk".
+- **Why:** for an avoided food, the safe side is to lose a recipe, not to give the person the food. The cost is that "egg" also finds "eggplant".
+- **Not chosen:** putting "no mushrooms" in the search words. Its meaning is very close to "mushrooms".
+- **Spec:** 004
+
+### "Close enough" is a similarity score of 0.4
+
+- **Decision:** each result says if it is close enough. Results below 0.4 are still returned, marked as not close.
+- **Why:** clear requests score 0.6 to 0.75, vague ones about 0.45 to 0.5, and things that are not food below 0.36. With 0.4, a vague request still gets its recipes.
+- **Spec:** 004
+
+### The tests use their own database
+
+- **Decision:** the tests that need Postgres create a new database at the start of the run, and delete it at the end.
+- **Why:** a test schema inside the real database was not safe enough. A test dropped the real indexes, because Postgres also looks in the real schema when a name is not in the test schema.
+- **Spec:** 004

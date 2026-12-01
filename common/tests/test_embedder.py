@@ -3,7 +3,7 @@
 import httpx
 import pytest
 
-from embedder import AuthError, EmbeddingError, OpenRouterEmbedder
+from common.embedder import AuthError, EmbeddingError, OpenRouterEmbedder
 
 
 def answer(texts):
