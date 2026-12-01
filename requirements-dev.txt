@@ -1,2 +1,3 @@
 -r loader/requirements.txt
+-r mcp/requirements.txt
 pytest==8.3.5

@@ -55,5 +55,21 @@ services:
       flyway:
         condition: service_completed_successfully
 
+  # Spec 005: the MCP server with the two recipe tools. It only reads the recipes table.
+  # It starts after the loader has finished, so searches do not run on a half-loaded table.
+  mcp:
+    build:
+      context: .
+      dockerfile: mcp/Dockerfile
+    environment:
+      DATABASE_URL: *database-url
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+    # Port on my machine, for MCP Inspector. Other containers use http://mcp:8000/mcp.
+    ports:
+      - "${MCP_HOST_PORT:-8000}:8000"
+    depends_on:
+      loader:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:

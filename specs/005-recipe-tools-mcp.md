@@ -14,10 +14,11 @@ The exam asks for an MCP server where it helps. I put it on the recipe data. The
 ## Done when
 
 - An MCP server offers two tools: `search_recipes` and `get_recipes`. They only read the `recipes` table. Only the loader writes to it.
-- `search_recipes` uses the search from spec 004. It tries a title lookup first, then the semantic search. It returns short results: the id, the title, and the ingredient names (the NER column). It does not return the steps. Short results keep the answer small, so the agent can look at about 10 recipes without reading every full recipe. It returns the 3 best matches unless the caller asks for another count.
+- `search_recipes` uses the search from spec 004. It tries a title lookup first, then the semantic search. It returns short results: the id, the title, and the ingredient names (the NER column). It does not return the steps.
+- Each short result also carries what the search from spec 004 found out about it: the similarity score, if it is close enough, if it was named by its title, and which avoided ingredients a named recipe has. Without these, the caller could not say that nothing matches well, or warn the person about an avoided food. Short results keep the answer small, so the agent can look at about 10 recipes without reading every full recipe. It returns the 3 best matches unless the caller asks for another count.
 - The search words must come in English, because the recipes are in English and also this is how the data was embedded. The caller writes the words in English, even when the person writes in Spanish or Portuguese.
 - `search_recipes` passes the must-haves, the avoided ingredients, and the ids to leave out to the search from spec 004. The ids to leave out are how the same chat does not get the same recipe twice. The tool does not remember what it returned before. The caller keeps the list of recipes already shown and passes their ids in.
-- `get_recipes` receives one or more recipe ids and returns each full recipe: title, ingredients, steps, and notes (spec 002). The notes list can be empty. A time such as "30 minutes" stays inside the steps. The caller can pass one id or many in one call, so reading several recipes does not need one call for each. This tool does not remember a chat. It does not know which recipe was "the second one." The caller passes the ids in.
+- `get_recipes` receives one or more recipe ids and returns each full recipe: title, ingredients, steps, and notes (spec 002). The notes list can be empty. A time such as "30 minutes" stays inside the steps. The caller can pass one id or many in one call, so reading several recipes does not need one call for each. The recipes come back in the same order as the ids. This tool does not remember a chat. It does not know which recipe was "the second one." The caller passes the ids in.
 - An id that does not exist is left out of the result. It is not an error.
 - `search_recipes` never returns more than 20 results, even if the caller asks for more.
 - The tools return only recipe data. They do not know about estimates, translations, or pictures. Those live in tables that the API owns, and the API adds them after the tool returns.
@@ -53,4 +54,13 @@ Now the MCP server only reads the `recipes` table, and the API owns everything e
 
 ## After I build it
 
-Leave this blank until the tool test has run. Then I write what each tool returned.
+Built on 2026-12-01.
+
+- The server is `mcp/recipe_server.py`. It uses the official MCP SDK, version 2. In version 2, the class that was called `FastMCP` is now called `MCPServer`, but the tools are still Python functions marked with `@mcp.tool()`.
+- `docker compose up` starts Postgres, Flyway, the loader, and then the `mcp` container. The loader finds the row in `load_state`, so it stops quickly, and the MCP server starts after it.
+- `scripts/check_mcp.py` calls the two tools over HTTP, with no agent and no screen:
+  - `search_recipes("chicken cacciatore", avoid=["onions"])` returned "Chicken Cacciatore" first, named by its title, with "onions" in its avoided list. Then "Surprisingly Simple Chicken Cacciatore" and "Carl'S Chicken Cacciatore", by meaning. All three are close.
+  - `get_recipes` with those two ids and one id that does not exist returned the two full recipes, in the same order, and left out the unknown id without an error.
+- The same check works from inside Docker, at `http://mcp:8000/mcp`.
+- MCP Inspector lists the two tools and their inputs: `search_recipes` takes query, count, must_have, avoid, and leave_out_ids, and `get_recipes` takes ids. To open it in the browser: `npx @modelcontextprotocol/inspector`, then choose "Streamable HTTP" and the address `http://localhost:8000/mcp`.
+- 51 tests pass, 6 of them new. The new tests call the tools through the MCP protocol, with the server in the same process and the test database: the two tools are listed, the short results and their fields, the filters and the ids to leave out, the limit of 20, the full recipes in the same order, and an unknown id.

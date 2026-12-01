@@ -158,3 +158,31 @@ Each decision says:
 - **Decision:** the tests that need Postgres create a new database at the start of the run, and delete it at the end.
 - **Why:** a test schema inside the real database was not safe enough. A test dropped the real indexes, because Postgres also looks in the real schema when a name is not in the test schema.
 - **Spec:** 004
+
+## Step 005 — Recipe tools (MCP server)
+
+### The MCP server is the only door to the recipes, and it only reads
+
+- **Decision:** two tools, `search_recipes` and `get_recipes`, in their own container. The API never reads the `recipes` table directly.
+- **Why:** one door to the recipe data, with a clear contract, that my agent and any other agent can use. The API owns the app's own data.
+- **Not chosen:** a third tool for compare, and tools that read the estimates. Then the MCP server would depend on the API's tables.
+- **Spec:** 005
+
+### Short search results, with what the search found out
+
+- **Decision:** `search_recipes` returns the id, the title, the ingredient names, the score, if it is close enough, if it was named, and which avoided ingredients a named recipe has. No steps.
+- **Why:** the agent can look at about 10 recipes without reading every full recipe. The flags let the caller say that nothing matches well, or warn about an avoided food.
+- **Spec:** 005
+
+### HTTP, not stdio
+
+- **Decision:** the server runs alone and talks over HTTP at `http://mcp:8000/mcp`.
+- **Why:** the recipe data is a separate service. MCP Inspector connects to the same running container that the API uses, and an HTTP call can carry a trace id.
+- **Not chosen:** stdio, where the API would start the server inside its own container.
+- **Spec:** 005
+
+### MCP SDK version 2
+
+- **Decision:** the official Python SDK, version 2.3.0, with `MCPServer`.
+- **Why:** it is the current version. Its `Client` can also connect to the server in the same process, so the tests go through the real MCP protocol without starting a container.
+- **Spec:** 005
