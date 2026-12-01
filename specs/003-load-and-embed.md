@@ -31,7 +31,7 @@ The exam says not to embed the whole dataset at once, because it is huge and con
 - If the total number of recipes is too small, I can change `SAMPLE_EVERY` in `.env`, for example, from 8 to 6, and delete the row in `load_state`. The next start reads the dataset again and generates embeddings only for new IDs.
 - Sometimes OpenRouter responds with "too many requests" or has a problem on its side. These temporary errors do not stop the load. The loader waits a little and retries the same group of recipes, up to 6 times. A wrong API key is an authentication error and stops the load.
 - After the load finishes, the loader builds two indexes: an HNSW index on the embedding column, with cosine distance, and a `pg_trgm` index on `title_key`. A search must use the same cosine distance, or Postgres does not use the index.
-- I can open the database and read a few real recipes: title, ingredients, and steps.
+- I can open the database and read a few real recipes: title, ingredients, steps, and notes.
 - A test runs the loader with a tiny fake dataset that ends before the limit. The row in `load_state` is written, and the next run does not read the dataset again.
 
 ## Decisions
@@ -44,6 +44,7 @@ The exam says not to embed the whole dataset at once, because it is huge and con
 - If a search still finds nothing close, the assistant must tell the person and offer similar dishes. It must not invent a recipe.
 - The loader sends 6 embedding requests at the same time. Sending 200K recipes one by one would take one to two hours. With 6 requests at the same time, it should take about 15 to 30 minutes.
 - Some recipes are very long. I send at most 8,000 characters of each recipe to the embedding model. The title and ingredients come first, so only the end of very long steps gets cut. Without this limit, one very long recipe could be too big for the model and cause the whole group of 32 recipes to fail.
+- The embedding text has the title, the ingredients, and the steps. The notes from spec 002 are saved, but not sent to the embedding model. A note such as "Can also use blueberries or cherries." would make a strawberry pie look like a blueberry pie in the search.
 - I create the similarity index only after the loader finishes. Building it while recipes are still arriving would slow down every insert.
 - I can change these numbers in `.env`: the limit of 200K, the sampling interval of 8, and the 6 requests at the same time. The numbers in this spec are the defaults.
 
