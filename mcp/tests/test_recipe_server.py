@@ -94,3 +94,10 @@ def test_get_recipes_returns_full_recipes_in_the_same_order(db):
 def test_an_unknown_id_is_left_out(db):
     add(db, 1, "Strawberry Pie", 5)
     assert [r["id"] for r in call(db, "get_recipes", {"ids": [999, 1, 1]})] == [1]
+
+
+def test_search_can_turn_off_the_title_lookup(db):
+    add(db, 1, "Chicken", 40, ner=("chicken", "mushrooms"))
+    add(db, 2, "Lemon Chicken", 5)
+    results = call(db, "search_recipes", {"query": "chicken", "avoid": ["mushrooms"], "title_lookup": False})
+    assert [r["id"] for r in results] == [2]

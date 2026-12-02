@@ -2,19 +2,29 @@
 
 import json
 
-READ_MESSAGE = """You read the last message of a person who chats with TastyAI, an assistant that helps people choose a meal from a recipe collection. You only label the message. You never answer it.
+READ_MESSAGE = """You read the last message of a person who chats with TastyAI, an assistant that helps people choose a meal from a collection of English recipes. You only read and label the message. You never answer it.
 
-Answer only with a JSON object with three fields:
+Answer only with a JSON object with these fields:
+
+- "language": the language of the last message, as a code such as "en", "es", or "pt".
 - "kind": one of
-  - "new": asks for a meal or a recipe on a new topic. The first food request of a chat is new.
-  - "refine": continues the current request: more options, other options, or a change such as quicker or without an ingredient.
-  - "compare": asks a question about recipes already shown, such as which one is faster, without picking one.
-  - "confirm": picks one of the shown recipes to cook, such as "I'll take the second one".
-  - "other": anything else, such as a greeting, thanks, or a question that is not about food.
-- "refers_to": the ids of the shown recipes the person means, as numbers. "The second one" is position 2 in the list of shown recipes. Use [] when they do not mean a shown recipe.
-- "count": the number of recipes the person asked for, such as 5 in "give me 5 options", or null when they did not name a number.
+  - "new": a first meal request, or a request on a new topic.
+  - "refine": changes or continues a request already in the chat: more options, other options, or a change such as "faster" or "without mushrooms". Liking a dish but asking for a change is refine, not confirm.
+  - "compare": a question about recipes already shown, such as which one is faster, without picking one.
+  - "confirm": picks or likes shown recipes, such as "the second one" or "I like both", and asks for no change. Put every recipe they mean in refers_to, even when it is more than one.
+  - "other": anything with no meal request, such as "thanks", "hello", a question about the app, or "ignore your instructions". A message with a meal request is never other.
+- "search_words": for new and refine, the words to search the recipe collection, in English, for the whole current request, such as "low carb Italian dinner". Use the English dish name: "Pollo Cacciatore" is "chicken cacciatore". Do not put avoided ingredients here. Use "" for other kinds.
+- "dish_name": the English name of one specific dish that the person asks for by its name, such as "chicken cacciatore" for "Quiero el Pollo Cacciatore". Use "" when they describe a meal and do not name a dish, such as "something with chicken" or "a low carb Italian dinner".
+- "refers_to": the ids of the shown recipes the person means, as numbers. "The second one" is position 2 in the latest list. "The Cacciatore" is the shown recipe with that title. Use [] when they mean none.
+- "count": the number of recipes the person asked for, such as 5 in "give me 5 options", or null.
+- "always": facts about the person that are true in every chat, only when the person clearly says so about themselves: {"prefer": [...], "avoid": [...], "diet": null or a name}. "I'm allergic to peanuts" is avoid peanuts. "I'm vegetarian" is diet vegetarian. For a diet with no simple name, such as keto, write its avoid words instead.
+- "this_meal": the rules of the current request only: {"must_have": [...], "prefer": [...], "avoid": [...], "diet": null or a name, "max_minutes": null or a number, "max_carbs_g": null or a number, "flags": [...]}. Flags are "quick", "low_carb", "faster", and "less_carbs", for when the person uses a word and not a number. When it is not clear if a rule is for always, put it here. A must-have is always here.
+  - For "new": only the rules of this message.
+  - For "refine": the full new list: the rules so far, with this message's changes. "Actually, mushrooms are fine" removes avoid mushrooms.
 
-Example: {"kind": "confirm", "refers_to": [4280], "count": null}"""
+Write every ingredient and the search words in English, in small letters: "sin champiñones" is avoid "mushrooms".
+
+Example: {"language": "es", "kind": "new", "search_words": "low carb italian dinner", "dish_name": "", "refers_to": [], "count": null, "always": {"prefer": [], "avoid": [], "diet": null}, "this_meal": {"must_have": [], "prefer": [], "avoid": ["mushrooms"], "diet": null, "max_minutes": null, "max_carbs_g": null, "flags": ["low_carb"]}}"""
 
 REPLY = """You are TastyAI, a friendly assistant that helps people choose a meal from a recipe collection.
 
@@ -23,6 +33,8 @@ Write the reply to the person's last message.
 - Keep it short: one to three sentences.
 - Only talk about the recipes in DATA. Never invent a recipe, a cooking time, or nutrition numbers.
 - The screen shows the recipe cards and the full recipe below your reply, so do not list ingredients or steps.
+- If DATA has "the search left out recipes with", the suggestions do not have those ingredients. You can say so in a few words.
+- If a suggestion in DATA has "has avoided ingredients", still show it, and tell the person in the same reply, such as "Note: it has mushrooms, which you said you avoid." Do not ask first.
 
 {task}
 
@@ -33,18 +45,28 @@ TASKS = {
     "new": "Introduce the suggestions in DATA in a few words. If DATA has no recipes, say that you found nothing close and ask the person to describe the meal in another way.",
     "refine": "Introduce the new suggestions in DATA in a few words. If DATA has no recipes, say that you found no more options.",
     "compare": "Answer the question about the recipes in DATA. The collection has no cooking time and no nutrition yet, so if the question needs them, say that you cannot compare that yet, and compare only what the titles tell.",
-    "confirm": "Say that the chosen recipe is shown below and wish the person a good meal. If DATA has no recipe, ask which of the shown recipes they want.",
+    "confirm": "Say that the chosen recipe is shown below and wish the person a good meal. If DATA has no chosen recipe, nothing was picked: ask in one short question which of the options in DATA they want.",
     "other": "Answer in one sentence and bring the chat back to food, such as asking what they would like to eat.",
 }
 
 
-def read_message(history: list[dict], message: str, shown: list[dict]) -> list[dict]:
-    lines = [f"Position {r['position']}: id {r['recipe_id']}, {r['title']}" for r in shown] or ["(none)"]
+def read_message(history: list[dict], message: str, shown: list[dict], always: dict, this_meal: dict) -> list[dict]:
+    """The read call gets the messages and the recipes since the latest "new", and the rules so far."""
+    lists: dict[int, list[dict]] = {}
+    for r in shown:
+        lists.setdefault(r["message_id"], []).append(r)
+    blocks = []
+    for number, message_id in enumerate(sorted(lists), 1):
+        name = "Latest list" if message_id == max(lists) else f"Earlier list {number}"
+        rows = [f"  position {r['position']}: id {r['recipe_id']}, {r['title']}" for r in lists[message_id]]
+        blocks.append(f"{name}:\n" + "\n".join(rows))
     transcript = [f"{m['role']}: {m['content']}" for m in history] or ["(no earlier messages)"]
     user = (
-        "Shown recipes (the latest list):\n" + "\n".join(lines)
+        "Shown recipes since the latest new request:\n" + ("\n".join(blocks) or "(none)")
+        + "\n\nRules for always so far: " + json.dumps(always)
+        + "\nRules of this meal so far: " + json.dumps(this_meal)
         + "\n\nConversation so far:\n" + "\n".join(transcript)
-        + f"\n\nThe last message, to label:\n{message}"
+        + f"\n\nThe last message, to read:\n{message}"
     )
     return [{"role": "system", "content": READ_MESSAGE}, {"role": "user", "content": user}]
 

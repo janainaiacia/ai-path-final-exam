@@ -12,10 +12,10 @@ SHOWN = [
 ]
 
 
-def run(label: dict, message="hi", shown=(), history=()):
+def run(label: dict, message="hi", shown=(), history=(), always=None, this_meal=None):
     model, tools = FakeModel(label), FakeTools()
     turn = {"session_id": "s", "message": message, "history": list(history), "shown": list(shown),
-            "latest_list": list(shown), "this_meal": {}, "steps": []}
+            "latest_list": list(shown), "always": always or {}, "this_meal": this_meal or {}, "steps": []}
     result = anyio.run(build_graph(model, tools).ainvoke, turn)
     return result, model, tools
 
@@ -24,20 +24,25 @@ def step_names(result):
     return [s["name"] for s in result["steps"]]
 
 
-def test_new_searches_and_shows_three_cards():
-    result, model, tools = run({"kind": "new", "refers_to": [], "count": None}, message="chicken cacciatore")
+def test_new_searches_with_the_english_words_and_shows_three_cards():
+    label = {"kind": "new", "refers_to": [], "count": None, "search_words": "chicken cacciatore"}
+    result, model, tools = run(label, message="Quiero un pollo cacciatore")
     assert step_names(result) == ["read the message", "search recipes", "write the reply"]
     assert [c["position"] for c in result["cards"]] == [1, 2, 3]
-    assert tools.searches == [{"query": "chicken cacciatore", "count": 3, "leave_out_ids": []}]
+    assert tools.searches == [
+        {"query": "chicken cacciatore", "count": 3, "leave_out_ids": [], "must_have": [], "avoid": [],
+         "title_lookup": False}
+    ]
 
 
 def test_refine_leaves_out_the_recipes_already_shown_and_uses_the_count():
     history = [{"role": "user", "content": "chicken cacciatore"}, {"role": "assistant", "content": "Here."}]
-    result, _, tools = run({"kind": "refine", "refers_to": [], "count": 2}, "give me 2 more", SHOWN, history)
+    label = {"kind": "refine", "refers_to": [], "count": 2, "search_words": "chicken cacciatore"}
+    result, _, tools = run(label, "give me 2 more", SHOWN, history)
     assert step_names(result) == ["read the message", "search recipes", "write the reply"]
     assert tools.searches[0]["leave_out_ids"] == [4280, 121648, 384224]
     assert tools.searches[0]["count"] == 2
-    assert tools.searches[0]["query"] == "chicken cacciatore give me 2 more"
+    assert tools.searches[0]["query"] == "chicken cacciatore"
     assert [c["id"] for c in result["cards"]] == [7, 8]
 
 

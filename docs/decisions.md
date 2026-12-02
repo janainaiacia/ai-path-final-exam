@@ -220,3 +220,30 @@ Each decision says:
 - **Decision:** the call returns `count`, the number the person asked for, or nothing. The default is 3, and the most is 20.
 - **Why:** the spec returned "that many" when the person names a number, but no field carried it.
 - **Spec:** 006
+
+## Step 007 — Reading the message
+
+### The model reads, the code decides
+
+- **Decision:** one read call returns fixed fields: language, kind, English search words, dish name, recipes the person means, count, rules for always, and rules of this meal. The code checks the ids, keeps the rules for always, takes the full new list on a refine, starts again on a new, and turns word flags into numbers.
+- **Why:** a mistake of the model cannot remove a safety rule or pick a recipe that was never shown.
+- **Spec:** 007
+
+### The search words are in English
+
+- **Decision:** the read call writes the search words, the ingredients, and the dish name in English.
+- **Why:** the recipes are in English. With the Spanish message, the Italian dinner search returned "Low Carb Mexican Lasagna". With "low carb italian dinner", it returned "Low Carb Pizza".
+- **Spec:** 007
+
+### The title lookup runs only when the person named a dish
+
+- **Decision:** the read call returns `dish_name`. The orchestrator turns the title lookup off when it is empty. `search_recipes` got an optional `title_lookup` input, on by default.
+- **Why:** the search words "chicken" named a recipe whose title is only "Chicken". A named recipe skips the filters, so a recipe with mushrooms came first for "something with chicken and no mushrooms".
+- **Not chosen:** applying the filters to a named recipe. The person who really names a dish should still get it, with the warning (step 004).
+- **Spec:** 004, 005, 007
+
+### The rules live on the session
+
+- **Decision:** the session keeps `always` (from `V3_1`) and `this_meal`. Each message loads them and saves the new ones.
+- **Why:** the rules must survive between messages, and the model cannot remove a rule for always.
+- **Spec:** 007

@@ -10,7 +10,10 @@ class ToolError(Exception):
 
 
 class RecipeTools(Protocol):
-    async def search(self, query: str, count: int, leave_out_ids: list[int]) -> list[dict]: ...
+    async def search(
+        self, query: str, count: int, leave_out_ids: list[int], must_have: list[str] = (), avoid: list[str] = (),
+        title_lookup: bool = True,
+    ) -> list[dict]: ...
 
     async def get(self, ids: list[int]) -> list[dict]: ...
 
@@ -19,8 +22,15 @@ class McpRecipeTools:
     def __init__(self, url: str):
         self._url = url
 
-    async def search(self, query: str, count: int, leave_out_ids: list[int]) -> list[dict]:
-        return await self._call("search_recipes", {"query": query, "count": count, "leave_out_ids": leave_out_ids})
+    async def search(
+        self, query: str, count: int, leave_out_ids: list[int], must_have: list[str] = (), avoid: list[str] = (),
+        title_lookup: bool = True,
+    ) -> list[dict]:
+        return await self._call(
+            "search_recipes",
+            {"query": query, "count": count, "leave_out_ids": leave_out_ids,
+             "must_have": list(must_have), "avoid": list(avoid), "title_lookup": title_lookup},
+        )
 
     async def get(self, ids: list[int]) -> list[dict]:
         return await self._call("get_recipes", {"ids": ids})

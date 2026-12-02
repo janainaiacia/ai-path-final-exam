@@ -114,3 +114,20 @@ def test_make_title_cuts_at_60_characters():
 def test_messages_of_an_unknown_session_is_404(client_for):
     client, _ = client_for()
     assert client.get("/sessions/00000000-0000-0000-0000-000000000000/messages").status_code == 404
+
+
+def test_rules_are_saved_on_the_session_between_messages(client_for):
+    allergy = {"kind": "other", "always": {"avoid": ["peanuts"]}, "this_meal": {}}
+    dinner = {"kind": "new", "search_words": "thai dinner", "always": {"avoid": []},
+              "this_meal": {"avoid": ["mushrooms"], "flags": ["low_carb"]}}
+    faster = {"kind": "refine", "search_words": "quick thai dinner", "always": {},
+              "this_meal": {"avoid": ["mushrooms"], "flags": ["low_carb", "quick"]}}
+    client, tools = client_for(allergy, dinner, faster)
+    session = client.post("/sessions").json()["id"]
+    chat(client, session, "I'm allergic to peanuts")
+    chat(client, session, "a thai dinner without mushrooms, low carb")
+    chat(client, session, "something quicker")
+    # The allergy from the first message is still in the avoid list two messages later.
+    assert tools.searches[0]["avoid"] == ["peanuts", "mushrooms"]
+    assert tools.searches[1]["avoid"] == ["peanuts", "mushrooms"]
+    assert tools.searches[1]["query"] == "quick thai dinner"

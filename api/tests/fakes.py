@@ -34,8 +34,9 @@ class FakeTools:
         self.searches = []
         self.gets = []
 
-    async def search(self, query, count, leave_out_ids):
-        self.searches.append({"query": query, "count": count, "leave_out_ids": list(leave_out_ids)})
+    async def search(self, query, count, leave_out_ids, must_have=(), avoid=(), title_lookup=True):
+        self.searches.append({"query": query, "count": count, "leave_out_ids": list(leave_out_ids),
+                              "must_have": list(must_have), "avoid": list(avoid), "title_lookup": title_lookup})
         found = [r for r in RECIPES.values() if r["id"] not in leave_out_ids][:count]
         return [{"id": r["id"], "title": r["title"]} for r in found]
 

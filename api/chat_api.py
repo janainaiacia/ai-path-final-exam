@@ -3,6 +3,7 @@
 Start it with: uvicorn chat_api:create_app_from_env --factory --host 0.0.0.0 --port 8000
 """
 
+import json
 import logging
 import os
 from datetime import datetime
@@ -16,6 +17,8 @@ from graph import build_graph
 from llm import ChatModel, OpenRouterChat
 from recipe_tools import McpRecipeTools, RecipeTools
 from store import Connect, Store
+
+log = logging.getLogger("tastyai")
 
 
 class NewSession(BaseModel):
@@ -96,7 +99,14 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
 
         kind = turn["kind"]
         cards = turn.get("cards", []) if kind in ("new", "refine") else []
-        await store.save_turn(request.session_id, request.message, kind, turn["reply"], cards)
+        log.info(
+            "turn kind=%s language=%s search_words=%r refers_to=%s count=%s always=%s this_meal=%s",
+            kind, turn.get("language"), turn.get("search_words"), turn.get("refers_to"), turn.get("count"),
+            json.dumps(turn.get("always")), json.dumps(turn.get("this_meal")),
+        )
+        await store.save_turn(
+            request.session_id, request.message, kind, turn["reply"], cards, turn.get("always"), turn.get("this_meal")
+        )
         return ChatResponse(
             reply=turn["reply"],
             kind=kind,

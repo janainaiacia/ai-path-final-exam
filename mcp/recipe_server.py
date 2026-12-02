@@ -57,6 +57,7 @@ def build_server(connect: Connect, embed: Embed) -> MCPServer:
         must_have: list[str] | None = None,
         avoid: list[str] | None = None,
         leave_out_ids: list[int] | None = None,
+        title_lookup: bool = True,
     ) -> list[RecipeSummary]:
         """Find recipes by title and by meaning. Returns short results, without the steps.
 
@@ -67,10 +68,12 @@ def build_server(connect: Connect, embed: Embed) -> MCPServer:
             avoid: Ingredients no recipe may have, such as ["mushrooms"]. A recipe named by its
                 title still comes back, and its "avoided" field says which ones it has.
             leave_out_ids: Recipe ids already shown in this chat, so they are not suggested again.
+            title_lookup: Look for a recipe named by its title first. Turn it off when the person
+                did not name a dish, so general words such as "chicken" do not match a title.
         """
         count = max(1, min(count, MAX_RESULTS))
         with connect() as conn:
-            found = search(conn, embed, query, count, must_have or [], avoid or [], leave_out_ids or [])
+            found = search(conn, embed, query, count, must_have or [], avoid or [], leave_out_ids or [], title_lookup)
         return [
             RecipeSummary(
                 id=r.id, title=r.title, ingredient_names=r.ner, score=round(r.score, 3),

@@ -68,11 +68,17 @@ def search(
     must_have: Sequence[str] = (),
     avoid: Sequence[str] = (),
     leave_out_ids: Sequence[int] = (),
+    title_lookup: bool = True,
 ) -> list[Found]:
+    """With title_lookup=False, only the search by meaning runs, with every filter.
+
+    A caller that knows the person did not name a dish turns it off, so search words such as
+    "chicken" do not "name" a recipe whose title is only "Chicken".
+    """
     vector = as_vector(embed([query])[0])
     results: list[Found] = []
 
-    named = _title_lookup(conn, query, vector)
+    named = _title_lookup(conn, query, vector) if title_lookup else None
     if named:
         named.avoided = found_in(avoid, recipe_text(named.ner, named.ingredients))
         results.append(named)

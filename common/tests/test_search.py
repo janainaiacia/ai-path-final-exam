@@ -110,3 +110,13 @@ def test_a_far_result_is_marked_not_close(db):
     near, far = search(db, fake_embed, "a warm dinner", count=2)
     assert near.close and near.score > CLOSE_LIMIT
     assert not far.close and far.score < CLOSE_LIMIT
+
+
+def test_without_the_title_lookup_a_title_match_gets_every_filter(db):
+    add(db, 1, "Chicken", 40, ner=("chicken", "mushrooms"))
+    add(db, 2, "Lemon Chicken", 5)
+    add(db, 3, "Rice Chicken", 10)
+    assert search(db, fake_embed, "chicken", count=1, avoid=["mushrooms"])[0].id == 1  # named, with the warning
+    results = search(db, fake_embed, "chicken", avoid=["mushrooms"], title_lookup=False)
+    assert ids(results) == [2, 3]
+    assert not any(r.named for r in results)
