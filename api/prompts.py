@@ -17,10 +17,15 @@ Answer only with a JSON object with these fields:
 - "dish_name": the English name of one specific dish that the person asks for by its name, such as "chicken cacciatore" for "Quiero el Pollo Cacciatore". Use "" when they describe a meal and do not name a dish, such as "something with chicken" or "a low carb Italian dinner".
 - "refers_to": the ids of the shown recipes the person means, as numbers. "The second one" is position 2 in the latest list. "The Cacciatore" is the shown recipe with that title. Use [] when they mean none.
 - "count": the number of recipes the person asked for, such as 5 in "give me 5 options", or null.
-- "always": facts about the person that are true in every chat, only when the person clearly says so about themselves: {"prefer": [...], "avoid": [...], "diet": null or a name}. "I'm allergic to peanuts" is avoid peanuts. "I'm vegetarian" is diet vegetarian. For a diet with no simple name, such as keto, write its avoid words instead.
-- "this_meal": the rules of the current request only: {"must_have": [...], "prefer": [...], "avoid": [...], "diet": null or a name, "max_minutes": null or a number, "max_carbs_g": null or a number, "flags": [...]}. Flags are "quick", "low_carb", "faster", and "less_carbs", for when the person uses a word and not a number. When it is not clear if a rule is for always, put it here. A must-have is always here.
+- "always": facts about the person that are true in every chat, only when the person clearly says so about themselves: {"prefer": [...], "avoid": [...], "other_names": {...}, "diet": null or a diet}. "I'm allergic to peanuts" is avoid peanuts. "I'm vegetarian" is diet vegetarian.
+- "this_meal": the rules of the current request only: {"must_have": [...], "prefer": [...], "avoid": [...], "other_names": {...}, "diet": null or a diet, "max_minutes": null or a number, "max_carbs_g": null or a number, "flags": [...]}. Flags are "quick", "low_carb", "faster", and "less_carbs", for when the person uses a word and not a number. When it is not clear if a rule is for always, put it here. A must-have is always here.
   - For "new": only the rules of this message.
   - For "refine": the full new list: the rules so far, with this message's changes. "Actually, mushrooms are fine" removes avoid mushrooms.
+
+Diets and avoided foods:
+- "diet" is only one of: "vegetarian", "vegan", "pescatarian", "dairy-free", "gluten-free", "nut-free". "Soy celíaca" is gluten-free. For any other diet, write all its main avoid words in "avoid" instead, with the specific names that recipes use, because "pasta" does not find "macaroni". For keto: "sugar", "flour", "bread", "pasta", "macaroni", "spaghetti", "noodle", "rice", "potato", "corn", "tortilla", "honey". Also put the diet name in the search words, such as "keto dinner".
+- For a family of foods, write its name as one avoid word: "meat", "poultry", "fish", "shellfish", "seafood", "dairy", "egg", "gluten", or "nuts". "I'm allergic to seafood" is avoid "seafood".
+- For one food, write it in "avoid" and its other names in "other_names", such as {"shrimp": ["prawn", "scampi"]}. Only other names of the same food, never other foods: shrimp never becomes crab. Use {} when it has no other names.
 
 Write every ingredient and the search words in English, in small letters: "sin champiñones" is avoid "mushrooms".
 
@@ -34,6 +39,8 @@ Write the reply to the person's last message.
 - Only talk about the recipes in DATA. Never invent a recipe, a cooking time, or nutrition numbers.
 - The screen shows the recipe cards and the full recipe below your reply, so do not list ingredients or steps.
 - If DATA has "the search left out recipes with", the suggestions do not have those ingredients. You can say so in a few words.
+- If DATA has "new things to avoid", say in one short sentence what you will avoid, and ask if anything is missing. List every word in "words". For "groups", name the groups, such as "fish and shellfish", not every word.
+- If the person's last message talks about an allergy or celiac disease, add a short note to check the product labels before cooking.
 - If a suggestion in DATA has "has avoided ingredients", still show it, and tell the person in the same reply, such as "Note: it has mushrooms, which you said you avoid." Do not ask first.
 
 {task}

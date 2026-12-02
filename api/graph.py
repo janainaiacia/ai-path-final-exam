@@ -51,6 +51,8 @@ class Turn(TypedDict, total=False):
     recipe: dict | None
     # For a confirm that picked nothing: the recipes to ask about.
     options: list[str]
+    # The avoids that this message added, for the reply to show (spec 008).
+    new_avoids: dict
     # Filled by the reply.
     reply: str
     # Each node adds its steps. They are joined, not replaced.
@@ -78,6 +80,8 @@ def build_graph(model: ChatModel, tools: RecipeTools):
         language = data.get("language") if isinstance(data.get("language"), str) else ""
         dish_name = data.get("dish_name") if isinstance(data.get("dish_name"), str) else ""
         latest_ids = [r["recipe_id"] for r in turn["latest_list"]]
+        always = rules.merge_always(turn.get("always", {}), data.get("always"))
+        this_meal = rules.next_this_meal(kind, turn.get("this_meal", {}), data.get("this_meal"), refers_to, latest_ids)
         return {
             "language": language.strip().lower(),
             "kind": kind,
@@ -86,8 +90,9 @@ def build_graph(model: ChatModel, tools: RecipeTools):
             "refers_to": refers_to,
             "count": count,
             # The model can add a rule for always, but it cannot remove one.
-            "always": rules.merge_always(turn.get("always", {}), data.get("always")),
-            "this_meal": rules.next_this_meal(kind, turn.get("this_meal", {}), data.get("this_meal"), refers_to, latest_ids),
+            "always": always,
+            "this_meal": this_meal,
+            "new_avoids": rules.new_avoids(turn.get("always", {}), turn.get("this_meal", {}), always, this_meal),
             "steps": [_step("read the message", "model call", started, answer.tokens)],
         }
 
@@ -148,6 +153,8 @@ def build_graph(model: ChatModel, tools: RecipeTools):
             },
             "other": lambda: {},
         }[kind]()
+        if turn.get("new_avoids"):
+            data["new things to avoid"] = turn["new_avoids"]
         answer = await model.complete(prompts.reply(kind, history, turn["message"], data), temperature=0.5)
         return {"reply": answer.text.strip(), "steps": [_step("write the reply", "model call", started, answer.tokens)]}
 
@@ -171,7 +178,8 @@ def build_graph(model: ChatModel, tools: RecipeTools):
 
 def _search_data(turn: Turn) -> dict:
     data = {"suggestions": _suggestions(turn)}
-    avoided = rules.avoid_list(turn.get("always", {}), turn.get("this_meal", {}))
+    # What the person said ("peanuts", "vegetarian diet"), not the long list of every word.
+    avoided = rules.said_avoids(turn.get("always", {}), turn.get("this_meal", {}))
     if avoided:
         # The search already left these out, so the reply can say it without asking the person to check.
         data["the search left out recipes with"] = avoided

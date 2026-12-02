@@ -247,3 +247,24 @@ Each decision says:
 - **Decision:** the session keeps `always` (from `V3_1`) and `this_meal`. Each message loads them and saves the new ones.
 - **Why:** the rules must survive between messages, and the model cannot remove a rule for always.
 - **Spec:** 007
+
+## Step 008 — Diets
+
+### Diets and food families are fixed word lists in code
+
+- **Decision:** `api/diets.py` has the groups (meat, poultry, fish, shellfish, dairy, egg, gluten, nuts, honey) and the diets as lists of groups. A group name used as an avoid word, such as "seafood", becomes the words of its groups.
+- **Why:** the same word always gives the same list, and a word added to a group reaches every diet. "I'm allergic to seafood" would otherwise avoid only the word "seafood", which recipes almost never write.
+- **Not chosen:** a model that writes the words for every diet. It could forget "bacon" one day.
+- **Spec:** 008
+
+### The model writes the other names of one food, once
+
+- **Decision:** for one food, the read call writes its other names, such as shrimp with prawn and scampi. The names are saved with the rule, a saved list wins, and the reply shows the words so the person can fix them.
+- **Why:** no fixed list knows every name of every food, but a list written again on every message could change.
+- **Spec:** 008
+
+### A diet that is not on my list becomes the model's avoid words
+
+- **Decision:** for keto and other diets, the model writes the avoid words, with the specific names that recipes use, and the reply lists them.
+- **Why:** "pasta" does not find "macaroni". The first keto try returned two macaroni recipes.
+- **Spec:** 008
