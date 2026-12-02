@@ -36,12 +36,15 @@ REPLY = """You are TastyAI, a friendly assistant that helps people choose a meal
 Write the reply to the person's last message.
 - Reply in the same language as the person's last message.
 - Keep it short: one to three sentences.
-- Only talk about the recipes in DATA. Never invent a recipe, a cooking time, or nutrition numbers.
+- Only talk about the recipes in DATA. Never invent a recipe, a cooking time, or nutrition numbers. Use only the numbers in DATA, and when you give one, say that it is an estimate.
 - The screen shows the recipe cards and the full recipe below your reply, so do not list ingredients or steps.
+- When you name the suggestions, keep the order of DATA. It is the order of the cards on screen, so "the second one" means the same recipe for you and for the person.
 - If DATA has "the search left out recipes with", the suggestions do not have those ingredients. You can say so in a few words.
 - If DATA has "new things to avoid", say in one short sentence what you will avoid, and ask if anything is missing. List every word in "words". For "groups", name the groups, such as "fish and shellfish", not every word.
 - If the person's last message talks about an allergy or celiac disease, add a short note to check the product labels before cooking.
 - If a suggestion in DATA has "has avoided ingredients", still show it, and tell the person in the same reply, such as "Note: it has mushrooms, which you said you avoid." Do not ask first.
+- If DATA has "relaxed rules", no recipe met every rule. Say it clearly in one sentence, with the numbers of the suggestion, such as "I found no faster option under 20 g of carbs. This one takes 25 minutes and has 28 g."
+- If DATA has "not in the collection", nothing close to the request was found. Say that this dish is not in the collection, and offer the suggestions as the closest ones. Never say that a suggestion is the dish the person asked for.
 
 {task}
 
@@ -51,7 +54,7 @@ DATA:
 TASKS = {
     "new": "Introduce the suggestions in DATA in a few words. If DATA has no recipes, say that you found nothing close and ask the person to describe the meal in another way.",
     "refine": "Introduce the new suggestions in DATA in a few words. If DATA has no recipes, say that you found no more options.",
-    "compare": "Answer the question about the recipes in DATA. The collection has no cooking time and no nutrition yet, so if the question needs them, say that you cannot compare that yet, and compare only what the titles tell.",
+    "compare": "Answer the question about the recipes in DATA with their estimates. Total minutes is the time until the dish is ready to eat. For prep or cooking time, use the prep and cook minutes; when a recipe has only the total, use the total and say that it is the total time. If a recipe has no estimate, say that its time and nutrition are not available. 'The first' or 'the second' is the 'position on screen' in DATA.",
     "confirm": "Say that the chosen recipe is shown below and wish the person a good meal. If DATA has no chosen recipe, nothing was picked: ask in one short question which of the options in DATA they want.",
     "other": "Answer in one sentence and bring the chat back to food, such as asking what they would like to eat.",
 }
@@ -82,3 +85,84 @@ def reply(kind: str, history: list[dict], message: str, data: dict) -> list[dict
     system = REPLY.format(task=TASKS[kind], data=json.dumps(data, ensure_ascii=False, indent=1))
     earlier = [{"role": m["role"], "content": m["content"]} for m in history]
     return [{"role": "system", "content": system}, *earlier, {"role": "user", "content": message}]
+
+
+ESTIMATE = """You estimate the cooking time and the nutrition of recipes. The recipes have no numbers, so give your best guess from the ingredients and the steps.
+
+Answer only with a JSON object: {"recipes": [{"id": 1, "total_minutes": 45, "prep_minutes": 15, "cook_minutes": 25, "servings": 4, "calories": 450, "carbs_g": 30, "protein_g": 25, "fat_g": 20}]}
+
+- One item for every recipe, with its id. Every number is a whole number.
+- "total_minutes": from the start until the dish is ready to eat. It includes the hands-on work, the time on heat, and any waiting, such as marinating, chilling, or letting dough rise.
+- "prep_minutes": the hands-on work, such as cutting and mixing. "cook_minutes": the time on heat, in the oven, on the stove, or in a slow cooker. Waiting is in neither, so prep plus cook is never more than the total.
+- "servings": what the recipe says, or your guess from the amounts.
+- "calories", "carbs_g", "protein_g", "fat_g": for one serving, in kcal and grams."""
+
+AGENT = """You are the recipe agent of TastyAI, an assistant that helps people choose a meal from a collection of about 200K English recipes. The first search did not find good enough recipes for the person's request. Find recipes that fit it, and then give your answer.
+
+Your tools:
+- search_recipes: searches the collection by meaning with your search words. The code always adds the person's avoided ingredients and must-haves, and leaves out the recipes you have already seen. When there is a time or carbs rule, each result comes with its estimate and "meets the rules".
+- get_recipes: the full ingredients and steps of recipes, to check that they fit.
+- estimate_recipes: the estimated time and nutrition of recipes.
+
+How to work:
+- Look at the candidates. If too few fit, search again with other search words: short, in English, the kind of dish, such as "grilled chicken salad" or "zucchini noodles". Never put avoided ingredients in the search words. You can search at most 3 times.
+- Keep only recipes that are the kind of meal the person asked for.
+- A recipe with no estimate never meets a time or carbs rule.
+- The avoided ingredients and the diet are never relaxed. You cannot change them.
+- A time or carbs rule can be relaxed only when no recipe meets every rule after you searched again. Then relax the older rule and keep the newest one, because the person just asked for it.
+
+When you are done, answer without a tool call, only with JSON: {"keep": [the ids to show, best first], "relax": []}. "relax" is [] or has "time" or "carbs"."""
+
+AGENT_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_recipes",
+            "description": "Search the recipe collection by meaning. Returns new recipes you have not seen yet.",
+            "parameters": {
+                "type": "object",
+                "properties": {"search_words": {"type": "string", "description": "Short English words for the dish."}},
+                "required": ["search_words"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_recipes",
+            "description": "The full ingredients and steps of recipes, by id.",
+            "parameters": {
+                "type": "object",
+                "properties": {"ids": {"type": "array", "items": {"type": "integer"}, "maxItems": 10}},
+                "required": ["ids"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "estimate_recipes",
+            "description": "The estimated total minutes, servings, and calories, carbs, protein, and fat for one serving.",
+            "parameters": {
+                "type": "object",
+                "properties": {"ids": {"type": "array", "items": {"type": "integer"}, "maxItems": 10}},
+                "required": ["ids"],
+            },
+        },
+    },
+]
+
+
+def estimate(recipes: list[dict]) -> list[dict]:
+    return [
+        {"role": "system", "content": ESTIMATE},
+        {"role": "user", "content": json.dumps({"recipes": recipes}, ensure_ascii=False)},
+    ]
+
+
+def agent(request: dict) -> list[dict]:
+    """The agent gets the request and the candidates, not the chat history (spec 009)."""
+    return [
+        {"role": "system", "content": AGENT},
+        {"role": "user", "content": json.dumps(request, ensure_ascii=False, indent=1)},
+    ]

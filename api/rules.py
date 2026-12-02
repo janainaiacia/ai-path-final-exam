@@ -167,3 +167,56 @@ def new_avoids(before_always: dict, before_meal: dict, after_always: dict, after
     if out_groups:
         result["groups"] = words(out_groups)
     return result
+
+
+# Spec 009: the time and nutrition rules, checked against the estimates.
+# "time" is the most total minutes, "carbs" the most grams of carbs in one serving.
+RULES = ("time", "carbs")
+
+
+def limits(this_meal: dict, beat: dict[int, dict]) -> dict:
+    """The limits of this meal, as numbers. A limit that does not apply is None.
+
+    "faster" and "less carbs" must beat the recipes in beat_ids, so the limit is one
+    less than the best of them. When none of them has an estimate, there is nothing to beat.
+    """
+    meal = clean_this_meal(this_meal)
+    out = {"time": meal["max_minutes"], "carbs": meal["max_carbs_g"]}
+    for flag, rule, number_field in (("faster", "time", "total_minutes"), ("less_carbs", "carbs", "carbs_g")):
+        known = [beat[i][number_field] for i in meal.get("beat_ids", []) if i in beat]
+        if flag in meal["flags"] and known:
+            best = min(known) - 1
+            out[rule] = best if out[rule] is None else min(out[rule], best)
+    return out
+
+
+def active(limits_: dict, relaxed=()) -> dict:
+    return {rule: value for rule, value in limits_.items() if value is not None and rule not in relaxed}
+
+
+def passes(estimate: dict | None, limits_: dict, relaxed=()) -> bool:
+    """A recipe with no estimate never passes a time or nutrition rule, because I cannot check it."""
+    rules_ = active(limits_, relaxed)
+    if not rules_:
+        return True
+    if estimate is None:
+        return False
+    if "time" in rules_ and estimate["total_minutes"] > rules_["time"]:
+        return False
+    return not ("carbs" in rules_ and estimate["carbs_g"] > rules_["carbs"])
+
+
+def newest_rules(before: dict, after: dict) -> list[str]:
+    """The time or nutrition rules that this message added. They win when a rule must be relaxed (spec 007)."""
+    old, new = limits(before, {}), limits(after, {})
+    old_flags, new_flags = set(clean_this_meal(before)["flags"]), set(clean_this_meal(after)["flags"])
+    out = []
+    for rule, flag in (("time", "faster"), ("carbs", "less_carbs")):
+        if (new[rule] is not None and new[rule] != old[rule]) or (flag in new_flags - old_flags):
+            out.append(rule)
+    return out
+
+
+def prefer_words(always: dict, this_meal: dict) -> list[str]:
+    """The saved prefers and the prefers of this meal. They push the search, they do not filter."""
+    return words(clean_always(always)["prefer"] + clean_this_meal(this_meal)["prefer"])

@@ -13,6 +13,7 @@ import psycopg
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from estimates import Estimator, PostgresEstimates
 from graph import build_graph
 from llm import ChatModel, OpenRouterChat
 from recipe_tools import McpRecipeTools, RecipeTools
@@ -31,11 +32,42 @@ class ChatRequest(BaseModel):
 
 
 class Card(BaseModel):
-    """A short recipe card: the id and the title. No ingredients and no steps."""
+    """A short recipe card: the id, the title, and the short estimate. No ingredients and no steps.
+
+    The numbers are estimated by AI (spec 009). A recipe with no estimate has no numbers, not zeros.
+    """
 
     position: int
     id: int
     title: str
+    minutes: int | None = None
+    calories: int | None = None
+    carbs_g: int | None = None
+    """For one serving, like the calories."""
+
+
+class Compared(BaseModel):
+    """One recipe of a comparison, for the screen to show side by side."""
+
+    id: int
+    title: str
+    minutes: int | None = None
+    calories: int | None = None
+    carbs_g: int | None = None
+
+
+class Estimate(BaseModel):
+    """The whole estimate, made by the chat model. Calories and grams are for one serving."""
+
+    total_minutes: int
+    prep_minutes: int | None
+    """With cook_minutes, only when the split fits inside the total. Otherwise both are empty."""
+    cook_minutes: int | None
+    servings: int
+    calories: int
+    carbs_g: int
+    protein_g: int
+    fat_g: int
 
 
 class Recipe(BaseModel):
@@ -44,6 +76,7 @@ class Recipe(BaseModel):
     ingredients: list[str]
     steps: list[str]
     notes: list[str]
+    estimate: Estimate | None = None
 
 
 class Step(BaseModel):
@@ -60,6 +93,8 @@ class ChatResponse(BaseModel):
     steps: list[Step]
     cards: list[Card] | None = None
     """Only for new and refine."""
+    compared: list[Compared] | None = None
+    """Only for compare."""
     recipe: Recipe | None = None
     """Only for confirm."""
 
@@ -81,7 +116,7 @@ class Message(BaseModel):
 
 def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAPI:
     store = Store(connect)
-    graph = build_graph(model, tools)
+    graph = build_graph(model, tools, Estimator(model, tools, PostgresEstimates(connect)))
     app = FastAPI(title="TastyAI chat API")
 
     @app.post("/sessions", status_code=201)
@@ -104,6 +139,12 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
             kind, turn.get("language"), turn.get("search_words"), turn.get("refers_to"), turn.get("count"),
             json.dumps(turn.get("always")), json.dumps(turn.get("this_meal")),
         )
+        if kind in ("new", "refine"):
+            log.info(
+                "search limits=%s good_enough=%s reasons=%s agent_searches=%s relaxed=%s",
+                json.dumps(turn.get("limits")), turn.get("good_enough"), turn.get("reasons"),
+                turn.get("agent_searches"), turn.get("relaxed"),
+            )
         await store.save_turn(
             request.session_id, request.message, kind, turn["reply"], cards, turn.get("always"), turn.get("this_meal")
         )
@@ -111,7 +152,8 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
             reply=turn["reply"],
             kind=kind,
             steps=turn["steps"],
-            cards=cards if kind in ("new", "refine") else None,
+            cards=[_short(c) for c in cards] if kind in ("new", "refine") else None,
+            compared=[_short(c) for c in turn.get("compared", [])] if kind == "compare" else None,
             recipe=turn.get("recipe") if kind == "confirm" else None,
         )
 
@@ -129,6 +171,13 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
         return found
 
     return app
+
+
+def _short(recipe: dict) -> dict:
+    """The id and title, with the short estimate: minutes, and calories and carbs for one serving."""
+    estimate = recipe.get("estimate") or {}
+    return {**recipe, "minutes": estimate.get("total_minutes"), "calories": estimate.get("calories"),
+            "carbs_g": estimate.get("carbs_g")}
 
 
 def create_app_from_env() -> FastAPI:

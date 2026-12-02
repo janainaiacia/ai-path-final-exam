@@ -121,16 +121,21 @@ class Store:
                     (session_id,),
                 )
             ).fetchall()
+            # Each card comes with its short estimate (spec 009), when the recipe has one.
             shown = await (
                 await conn.execute(
-                    "SELECT message_id, recipe_id, position, title FROM shown_recipes "
-                    "WHERE session_id = %s ORDER BY message_id, position",
+                    "SELECT s.message_id, s.recipe_id, s.position, s.title, e.total_minutes, e.calories, e.carbs_g "
+                    "FROM shown_recipes s LEFT JOIN recipe_estimates e ON e.recipe_id = s.recipe_id "
+                    "WHERE s.session_id = %s ORDER BY s.message_id, s.position",
                     (session_id,),
                 )
             ).fetchall()
         cards: dict[int, list[dict]] = {}
-        for message_id, recipe_id, position, title in shown:
-            cards.setdefault(message_id, []).append({"position": position, "id": recipe_id, "title": title})
+        for message_id, recipe_id, position, title, minutes, calories, carbs_g in shown:
+            cards.setdefault(message_id, []).append(
+                {"position": position, "id": recipe_id, "title": title,
+                 "minutes": minutes, "calories": calories, "carbs_g": carbs_g}
+            )
         return [
             {"id": m[0], "role": m[1], "content": m[2], "kind": m[3], "created_at": m[4], "cards": cards.get(m[0], [])}
             for m in messages

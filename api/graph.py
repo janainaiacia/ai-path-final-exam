@@ -1,9 +1,13 @@
 """Spec 006: the orchestrator, a LangGraph graph. One run is one turn.
 
-read the message --kind--> search (new, refine)  --> reply
-                           compare               -->
-                           open recipe (confirm) -->
-                           (other) ------------------>
+read the message --kind--> search (new, refine) --good enough--> estimate --> reply
+                                                --not enough--> recipe agent --> estimate
+                           compare               ------------------------------> reply
+                           open recipe (confirm) ------------------------------>
+                           (other) ---------------------------------------------->
+
+Spec 009 added the recipe agent and the estimates. The first search is ordinary code. The
+agent runs only when the first search was not good enough.
 """
 
 import json
@@ -13,10 +17,13 @@ from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+import agent
 import prompts
 import rules
+from estimates import Estimator
 from llm import ChatModel
 from recipe_tools import RecipeTools
+from steps import step as _step
 
 KINDS = ("new", "refine", "compare", "confirm", "other")
 DEFAULT_COUNT = 3
@@ -45,7 +52,18 @@ class Turn(TypedDict, total=False):
     dish_name: str
     refers_to: list[int]
     count: int | None
-    # Filled by the work for that kind.
+    # The time or nutrition rules that this message added. They win when a rule is relaxed.
+    newest_rules: list[str]
+    # Filled by the search: every recipe it found, the limits as numbers, and whether the
+    # results were good enough to skip the agent, or why not.
+    candidates: list[dict]
+    limits: dict
+    good_enough: bool
+    reasons: list[str]
+    # Filled by the recipe agent.
+    relaxed: list[str]
+    agent_searches: list[str]
+    # Filled by the work for that kind. Each card has its estimate, or None.
     cards: list[dict]
     compared: list[dict]
     recipe: dict | None
@@ -59,7 +77,7 @@ class Turn(TypedDict, total=False):
     steps: Annotated[list[dict], operator.add]
 
 
-def build_graph(model: ChatModel, tools: RecipeTools):
+def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator):
     async def read_message(turn: Turn) -> dict:
         started = time.perf_counter()
         answer = await model.complete(
@@ -92,39 +110,115 @@ def build_graph(model: ChatModel, tools: RecipeTools):
             # The model can add a rule for always, but it cannot remove one.
             "always": always,
             "this_meal": this_meal,
+            # A "new" message starts the meal again, so all of its rules are new.
+            "newest_rules": rules.newest_rules({} if kind == "new" else turn.get("this_meal", {}), this_meal),
             "new_avoids": rules.new_avoids(turn.get("always", {}), turn.get("this_meal", {}), always, this_meal),
             "steps": [_step("read the message", "model call", started, answer.tokens)],
         }
 
     async def search(turn: Turn) -> dict:
-        started = time.perf_counter()
         count = turn.get("count") or DEFAULT_COUNT
+        meal, always = turn.get("this_meal", {}), turn.get("always", {})
+        steps = []
+        # "Faster" and "less carbs" must beat recipes already shown, so their estimates are needed first.
+        beat = {}
+        if {"faster", "less_carbs"} & set(meal.get("flags", [])) and meal.get("beat_ids"):
+            beat, beat_steps = await _estimates(meal["beat_ids"])
+            steps += beat_steps
+        limits = rules.limits(meal, beat)
+        has_rule = bool(rules.active(limits))
+
+        started = time.perf_counter()
         # The title lookup runs only when the person named a dish. Otherwise search words such as
         # "chicken" could "name" a recipe titled "Chicken", and a named recipe skips the filters.
         dish_name = turn.get("dish_name", "")
-        # The English words from the read call. The message itself only if the model wrote none.
-        query = dish_name or turn.get("search_words") or turn["message"]
+        # The English words from the read call, with the prefer words at the end: they push the
+        # search toward those recipes, but they do not filter. A dish name gets no prefer words,
+        # because the title lookup needs the name alone.
+        words = turn.get("search_words") or turn["message"]
+        query = dish_name or " ".join([words, *rules.prefer_words(always, meal)])
         # A refine leaves out every recipe already shown since the latest "new", so the next ones come back.
         leave_out = [] if turn["kind"] == "new" else [r["recipe_id"] for r in turn["shown"]]
-        meal = turn.get("this_meal", {})
         found = await tools.search(
-            query, count, leave_out,
+            query, agent.search_size(count, limits) if has_rule else count, leave_out,
             must_have=meal.get("must_have", []),
-            avoid=rules.avoid_list(turn.get("always", {}), meal),
+            avoid=rules.avoid_list(always, meal),
             title_lookup=bool(dish_name),
         )
-        cards = [
-            {"position": i, "id": r["id"], "title": r["title"], "avoided": r.get("avoided", [])}
-            for i, r in enumerate(found, 1)
-        ]
-        return {"cards": cards, "steps": [_step("search recipes", "MCP tool", started)]}
+        steps.append(_step("search recipes", "MCP tool", started))
+        candidates = [agent.candidate(r) for r in found]
+        if has_rule:
+            # With a time or nutrition rule, the code estimates right away, so it can check the rule.
+            estimates, estimate_steps = await _estimates([c["id"] for c in candidates])
+            steps += estimate_steps
+            for c in candidates:
+                c["estimate"] = estimates.get(c["id"])
+
+        passing = [c for c in candidates if rules.passes(c["estimate"], limits)]
+        reasons = []
+        if len(candidates) < count:
+            reasons.append(f"only {len(candidates)} recipes were found, and {count} are needed")
+        elif len(passing) < count:
+            reasons.append(f"only {len(passing)} recipes meet the rules, and {count} are needed")
+        if not any(c["close"] for c in candidates):
+            reasons.append("no recipe is close to the search words")
+        return {
+            "candidates": candidates,
+            "limits": limits,
+            "good_enough": not reasons,
+            "reasons": reasons,
+            "cards": _cards(passing[:count]) if not reasons else [],
+            "relaxed": [],
+            "steps": steps,
+        }
+
+    async def recipe_agent(turn: Turn) -> dict:
+        meal, always = turn.get("this_meal", {}), turn.get("always", {})
+        request = agent.Request(
+            search_words=turn.get("search_words") or turn["message"],
+            dish_name=turn.get("dish_name", ""),
+            must_have=meal.get("must_have", []),
+            prefer=rules.prefer_words(always, meal),
+            # The same avoid list as the first search, joined again by the code.
+            avoid=rules.avoid_list(always, meal),
+            leave_out=[] if turn["kind"] == "new" else [r["recipe_id"] for r in turn["shown"]],
+            count=turn.get("count") or DEFAULT_COUNT,
+            limits=turn["limits"],
+            newest=turn.get("newest_rules", []),
+            reasons=turn["reasons"],
+            candidates=turn["candidates"],
+        )
+        result = await agent.run(model, tools, estimator, request)
+        return {
+            "cards": _cards(result.chosen),
+            "relaxed": result.relaxed,
+            "agent_searches": result.searches,
+            "steps": result.steps,
+        }
+
+    async def estimate(turn: Turn) -> dict:
+        """Every card gets its estimate. A model call only for the recipes that have no row yet."""
+        missing = [c["id"] for c in turn.get("cards", []) if not c.get("estimate")]
+        if not missing:
+            return {"steps": []}
+        estimates, steps = await _estimates(missing)
+        cards = [{**c, "estimate": c.get("estimate") or estimates.get(c["id"])} for c in turn["cards"]]
+        return {"cards": cards, "steps": steps}
+
+    async def _estimates(ids: list[int], recipes: list[dict] | None = None) -> tuple[dict, list[dict]]:
+        started = time.perf_counter()
+        estimated = await estimator.estimate(ids, recipes)
+        steps = [_step("estimate recipes", "API tool", started, estimated.tokens)] if estimated.model_calls else []
+        return estimated.estimates, steps
 
     async def compare(turn: Turn) -> dict:
         started = time.perf_counter()
         # The recipes the person means, or the whole latest list. Only data the chat already saved.
         wanted = turn["refers_to"] or [r["recipe_id"] for r in turn["latest_list"]]
         titles = {r["recipe_id"]: r["title"] for r in turn["shown"]}
-        compared = [{"id": i, "title": titles[i]} for i in wanted if i in titles]
+        # Only the saved estimates. A compare turn calls no tool and no model (spec 006).
+        estimates = await estimator.saved(wanted)
+        compared = [{"id": i, "title": titles[i], "estimate": estimates.get(i)} for i in wanted if i in titles]
         return {"compared": compared, "steps": [_step("compare", "function", started)]}
 
     async def open_recipe(turn: Turn) -> dict:
@@ -136,7 +230,13 @@ def build_graph(model: ChatModel, tools: RecipeTools):
             options = [titles[i] for i in asked if i in titles]
             return {"recipe": None, "options": options, "steps": [_step("open the recipe", "function", started)]}
         found = await tools.get(turn["refers_to"])
-        return {"recipe": found[0] if found else None, "steps": [_step("get recipes", "MCP tool", started)]}
+        steps = [_step("get recipes", "MCP tool", started)]
+        if not found:
+            return {"recipe": None, "steps": steps}
+        # The full recipe comes with its whole estimate. If it has none yet, the code asks for one first.
+        estimates, estimate_steps = await _estimates([found[0]["id"]], found)
+        recipe = {**found[0], "estimate": estimates.get(found[0]["id"])}
+        return {"recipe": recipe, "steps": steps + estimate_steps}
 
     async def reply(turn: Turn) -> dict:
         started = time.perf_counter()
@@ -146,7 +246,10 @@ def build_graph(model: ChatModel, tools: RecipeTools):
         data = {
             "new": lambda: _search_data(turn),
             "refine": lambda: _search_data(turn),
-            "compare": lambda: {"recipes": [c["title"] for c in turn.get("compared", [])]},
+            "compare": lambda: {"recipes": [
+                {"position on screen": _position(turn, c["id"]), **_with_estimate(c["title"], c.get("estimate"), full=True)}
+                for c in turn.get("compared", [])
+            ]},
             "confirm": lambda: {
                 "chosen recipe": turn["recipe"]["title"] if turn.get("recipe") else None,
                 "options": turn.get("options", []),
@@ -161,6 +264,8 @@ def build_graph(model: ChatModel, tools: RecipeTools):
     graph = StateGraph(Turn)
     graph.add_node("read the message", read_message)
     graph.add_node("search", search)
+    graph.add_node("recipe agent", recipe_agent)
+    graph.add_node("estimate", estimate)
     graph.add_node("compare", compare)
     graph.add_node("open the recipe", open_recipe)
     graph.add_node("reply", reply)
@@ -170,10 +275,23 @@ def build_graph(model: ChatModel, tools: RecipeTools):
         lambda turn: turn["kind"],
         {"new": "search", "refine": "search", "compare": "compare", "confirm": "open the recipe", "other": "reply"},
     )
-    for node in ("search", "compare", "open the recipe"):
+    graph.add_conditional_edges(
+        "search", lambda turn: "estimate" if turn["good_enough"] else "recipe agent",
+        {"estimate": "estimate", "recipe agent": "recipe agent"},
+    )
+    graph.add_edge("recipe agent", "estimate")
+    for node in ("estimate", "compare", "open the recipe"):
         graph.add_edge(node, "reply")
     graph.add_edge("reply", END)
     return graph.compile()
+
+
+def _cards(chosen: list[dict]) -> list[dict]:
+    return [
+        {"position": i, "id": c["id"], "title": c["title"], "avoided": c.get("avoided", []),
+         "close": c.get("close", True), "estimate": c.get("estimate")}
+        for i, c in enumerate(chosen, 1)
+    ]
 
 
 def _search_data(turn: Turn) -> dict:
@@ -183,22 +301,50 @@ def _search_data(turn: Turn) -> dict:
     if avoided:
         # The search already left these out, so the reply can say it without asking the person to check.
         data["the search left out recipes with"] = avoided
+    limits = rules.active(turn.get("limits", {}))
+    if limits:
+        data["rules"] = [RULE_TEXT[rule].format(value) for rule, value in limits.items()]
+    if turn.get("relaxed"):
+        data["relaxed rules"] = [RULE_TEXT[rule].format(limits[rule]) for rule in turn["relaxed"]]
+    cards = turn.get("cards", [])
+    if cards and not any(c.get("close") for c in cards):
+        data["not in the collection"] = True
     return data
 
 
+def _position(turn: Turn, recipe_id: int) -> int | None:
+    """The position of a recipe in the latest list, the list the person sees last."""
+    return next((r["position"] for r in turn["latest_list"] if r["recipe_id"] == recipe_id), None)
+
+
+RULE_TEXT = {"time": "at most {} minutes in total", "carbs": "at most {} g of carbs in one serving"}
+
+
 def _suggestions(turn: Turn) -> list:
-    """The card titles for the reply. A named recipe with an avoided ingredient says which one (spec 004)."""
+    """The cards for the reply, with their estimates. A named recipe with an avoided ingredient says which one (spec 004)."""
     out = []
     for card in turn.get("cards", []):
+        item = _with_estimate(card["title"], card.get("estimate"))
         if card.get("avoided"):
-            out.append({"title": card["title"], "has avoided ingredients": card["avoided"]})
-        else:
-            out.append(card["title"])
+            item["has avoided ingredients"] = card["avoided"]
+        out.append(item)
     return out
 
 
-def _step(name: str, kind: str, started: float, tokens: int = 0) -> dict:
-    return {"name": name, "kind": kind, "latency_ms": round((time.perf_counter() - started) * 1000), "tokens": tokens}
+def _with_estimate(title: str, estimate: dict | None, full: bool = False) -> dict:
+    """Only saved numbers go to the reply, so it never makes one up."""
+    if not estimate:
+        return {"title": title, "estimate": "not available"}
+    numbers = {"total minutes": estimate["total_minutes"], "carbs g per serving": estimate["carbs_g"],
+               "calories per serving": estimate["calories"]}
+    if full:
+        numbers |= {"protein g per serving": estimate["protein_g"], "fat g per serving": estimate["fat_g"],
+                    "servings": estimate["servings"]}
+        if estimate.get("prep_minutes") is not None:
+            numbers |= {"prep minutes": estimate["prep_minutes"], "cook minutes": estimate["cook_minutes"]}
+        else:
+            numbers["prep and cook minutes"] = "not split, only the total"
+    return {"title": title, "estimate": numbers}
 
 
 def _json(text: str) -> dict:

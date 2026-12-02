@@ -107,16 +107,21 @@ def test_a_named_recipe_with_an_avoided_ingredient_is_shown_to_the_reply_with_th
         searches, gets = [], []
 
         async def search(self, query, count, leave_out_ids, must_have=(), avoid=(), title_lookup=True):
-            return [{"id": 4280, "title": "Chicken Cacciatore", "avoided": ["mushrooms"]}]
+            return [{"id": 4280, "title": "Chicken Cacciatore", "score": 0.9, "close": True, "avoided": ["mushrooms"]},
+                    {"id": 7, "title": "Lemon Chicken", "score": 0.6, "close": True, "avoided": []},
+                    {"id": 8, "title": "Rice Chicken", "score": 0.5, "close": True, "avoided": []}]
 
-    from fakes import FakeModel
-    from graph import build_graph
+        async def get(self, ids):
+            from fakes import RECIPES
+            return [RECIPES[i] for i in ids]
+
+    from fakes import FakeModel, graph_for
     import anyio
 
     model = FakeModel({"kind": "new", "search_words": "chicken cacciatore", "this_meal": meal(avoid=["mushrooms"])})
     turn = {"session_id": "s", "message": "chicken cacciatore", "history": [], "shown": [], "latest_list": [],
             "always": {}, "this_meal": {}, "steps": []}
-    anyio.run(build_graph(model, ToolsWithAvoided()).ainvoke, turn)
+    anyio.run(graph_for(model, ToolsWithAvoided()).ainvoke, turn)
     reply_prompt = model.calls[1]["messages"][0]["content"]
     assert '"has avoided ingredients"' in reply_prompt and "mushrooms" in reply_prompt
 

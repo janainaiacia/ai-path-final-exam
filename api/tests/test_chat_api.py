@@ -11,12 +11,12 @@ from store import make_title
 
 @pytest.fixture
 def client_for(db_url):
-    def make(*labels):
+    def make(*labels, agent=()):
         async def connect():
             return await psycopg.AsyncConnection.connect(db_url, autocommit=True)
 
         tools = FakeTools()
-        return TestClient(create_app(connect, FakeModel(*labels), tools)), tools
+        return TestClient(create_app(connect, FakeModel(*labels, agent=agent), tools)), tools
 
     return make
 
@@ -50,7 +50,7 @@ def test_new_returns_cards_and_saves_what_was_shown(client_for):
     assert body["kind"] == "new"
     assert [c["title"] for c in body["cards"]] == ["Chicken Cacciatore", "Simple Chicken Cacciatore", "Carl'S Chicken Cacciatore"]
     assert body["recipe"] is None
-    assert [s["name"] for s in body["steps"]] == ["read the message", "search recipes", "write the reply"]
+    assert [s["name"] for s in body["steps"]] == ["read the message", "search recipes", "estimate recipes", "write the reply"]
 
     messages = client.get(f"/sessions/{session}/messages").json()
     assert [m["role"] for m in messages] == ["user", "assistant"]
@@ -59,7 +59,8 @@ def test_new_returns_cards_and_saves_what_was_shown(client_for):
 
 
 def test_refine_leaves_out_what_was_shown_and_new_starts_again(client_for):
-    client, tools = client_for(NEW, {"kind": "refine", "refers_to": [], "count": None}, NEW)
+    # Only 2 recipes are left for "give me more", so the recipe agent runs and keeps both.
+    client, tools = client_for(NEW, {"kind": "refine", "refers_to": [], "count": None}, NEW, agent=[{"keep": [7, 8]}])
     session = client.post("/sessions").json()["id"]
     chat(client, session, "chicken cacciatore")
     body = chat(client, session, "give me more")
@@ -122,7 +123,8 @@ def test_rules_are_saved_on_the_session_between_messages(client_for):
               "this_meal": {"avoid": ["mushrooms"], "flags": ["low_carb"]}}
     faster = {"kind": "refine", "search_words": "quick thai dinner", "always": {},
               "this_meal": {"avoid": ["mushrooms"], "flags": ["low_carb", "quick"]}}
-    client, tools = client_for(allergy, dinner, faster)
+    # Only Lemon Chicken is under 30 minutes, so the agent runs on the last message.
+    client, tools = client_for(allergy, dinner, faster, agent=[{"keep": [7]}])
     session = client.post("/sessions").json()["id"]
     chat(client, session, "I'm allergic to peanuts")
     chat(client, session, "a thai dinner without mushrooms, low carb")

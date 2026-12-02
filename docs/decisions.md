@@ -75,7 +75,7 @@ Each decision says:
 ### About 200K recipes, one row in every 8
 
 - **Decision:** the loader keeps one row in every 8, by id, until it has about 200K recipes, with one recipe per title.
-- **Why:** the dataset is grouped by website, so taking every 8th row gives recipes from all parts of it. Embedding all 2.2 million recipes would cost $8 or more of the $10 budget.
+- **Why:** the dataset is grouped by website, so taking every 8th row gives recipes from all parts of it. Embedding all 2.2 million recipes would cost $8 or more of the $20 budget.
 - **Not chosen:** the first 200K rows, which come from only a few websites. Or 50K recipes, which would miss unusual dishes.
 - **Spec:** 003
 
@@ -268,3 +268,50 @@ Each decision says:
 - **Decision:** for keto and other diets, the model writes the avoid words, with the specific names that recipes use, and the reply lists them.
 - **Why:** "pasta" does not find "macaroni". The first keto try returned two macaroni recipes.
 - **Spec:** 008
+
+## Step 009 — The search, the recipe agent, and the estimates
+
+### The agent runs only when the first search is not good enough
+
+- **Decision:** the first search is ordinary code. The code checks if the results are good enough: enough recipes for the number to show (3, or the number the person asked for), the closest one close by meaning, and, with a time or nutrition rule, enough recipes that meet it. Only when this fails does the recipe agent run.
+- **Why:** code does what has one right answer, and the agent does what needs judgment. Most messages skip the agent, so they are faster and cheaper.
+- **Not chosen:** the agent on every message. It would make 2 to 4 more model calls for a search that was already fine.
+- **Spec:** 009
+
+### The agent uses real tool calls, and the code checks its answer
+
+- **Decision:** the agent calls `search_recipes`, `get_recipes`, and `estimate_recipes` with the model's tool calls. It ends with `{"keep": [...], "relax": [...]}`. The code adds the avoid list, the must-haves, and the prefer words to every search, and leaves out the recipes already seen. A kept recipe is checked again against every rule that was not relaxed, and an id the agent never saw is dropped. At most 3 searches and 6 model calls. When it stops at a limit, the code takes the best candidates that pass.
+- **Why:** the agent decides, but it can never remove a safety rule or show a recipe that breaks a rule it did not relax.
+- **Not chosen:** a fixed list of actions in JSON. Real tool calls are the normal way an agent uses tools, and the trace shows each one.
+- **Spec:** 009
+
+### Only time and carbs rules can be relaxed
+
+- **Decision:** the agent can relax "time" or "carbs". A relax of anything else is ignored. A relaxed rule that the kept recipes meet anyway is not reported as relaxed.
+- **Why:** the avoids and the diet are about safety (spec 007).
+- **Spec:** 007, 009
+
+### A dish name gets no prefer words
+
+- **Decision:** the prefer words go at the end of the search words, but not when the person named a dish.
+- **Why:** the title lookup checks that the words match both ways. "chicken cacciatore spicy" would no longer find "Chicken Cacciatore".
+- **Spec:** 004, 009
+
+### The estimate is one call for up to 10 recipes, with no reasoning
+
+- **Decision:** `estimate_recipes` reads `recipe_estimates` first and calls the model only for recipes with no row. The call turns off the model's reasoning.
+- **Why:** with reasoning, 10 recipes took 24 to 73 seconds and about 8K output tokens. Without it, about 3 seconds and 600 tokens, with numbers in the same range.
+- **Not chosen:** a smaller batch with reasoning. It would still take many seconds for each card.
+- **Spec:** 009
+
+### A guess the code cannot use gets no row
+
+- **Decision:** a recipe with a missing or impossible number gets no row, and the screen shows no numbers, not zeros. Prep and cook minutes are kept only when they fit inside the total. Otherwise both are empty and only the total is kept.
+- **Why:** a wrong number is worse than no number. A recipe with no estimate never passes a time or nutrition rule.
+- **Spec:** 009
+
+### The reply keeps the order of the cards
+
+- **Decision:** the reply names the suggestions in the order of the cards, and the compare data has each recipe's position on screen.
+- **Why:** in the first real run, the reply listed the recipes in a different order than the cards. Then "the second one" meant one recipe for the person and another one for the model, and the answer about prep time was wrong.
+- **Spec:** 009
