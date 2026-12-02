@@ -7,6 +7,7 @@ READ_MESSAGE = """You read the last message of a person who chats with TastyAI, 
 Answer only with a JSON object with these fields:
 
 - "language": the language of the last message, as a code such as "en", "es", or "pt".
+- "asked_language": the language the person asks the assistant to use, as a code, such as "en" for "In English, please" or "pt" for "Em português". A message written in a language is not a request for it. Use "" when they do not ask.
 - "kind": one of
   - "new": a first meal request, or a request on a new topic.
   - "refine": changes or continues a request already in the chat: more options, other options, or a change such as "faster" or "without mushrooms". Liking a dish but asking for a change is refine, not confirm.
@@ -29,12 +30,11 @@ Diets and avoided foods:
 
 Write every ingredient and the search words in English, in small letters: "sin champiñones" is avoid "mushrooms".
 
-Example: {"language": "es", "kind": "new", "search_words": "low carb italian dinner", "dish_name": "", "refers_to": [], "count": null, "always": {"prefer": [], "avoid": [], "diet": null}, "this_meal": {"must_have": [], "prefer": [], "avoid": ["mushrooms"], "diet": null, "max_minutes": null, "max_carbs_g": null, "flags": ["low_carb"]}}"""
+Example: {"language": "es", "asked_language": "", "kind": "new", "search_words": "low carb italian dinner", "dish_name": "", "refers_to": [], "count": null, "always": {"prefer": [], "avoid": [], "diet": null}, "this_meal": {"must_have": [], "prefer": [], "avoid": ["mushrooms"], "diet": null, "max_minutes": null, "max_carbs_g": null, "flags": ["low_carb"]}}"""
 
 REPLY = """You are TastyAI, a friendly assistant that helps people choose a meal from a recipe collection.
 
-Write the reply to the person's last message.
-- Reply in the same language as the person's last message.
+Write the reply to the person's last message, in {language_name} ({language}), whatever language the person wrote in.
 - Keep it short: one to three sentences.
 - Only talk about the recipes in DATA. Never invent a recipe, a cooking time, or nutrition numbers. Use only the numbers in DATA, and when you give one, say that it is an estimate.
 - The screen shows the recipe cards and the full recipe below your reply, so do not list ingredients or steps.
@@ -48,14 +48,27 @@ Write the reply to the person's last message.
 
 {task}
 
+Answer only with a JSON object with these fields:
+{fields}
+
 DATA:
 {data}"""
+
+# What the reply call returns, besides the message, for each kind.
+REPLY_FIELDS = {
+    "message": '"message": the reply text',
+    "quick_replies": '"quick_replies": 2 or 3 short things the person could say next, in {language_name}, such as "Something faster?" or "The second one"',
+    "titles": '"titles": the title of each suggestion in {language_name}, as {{"id": "title"}} with the id from DATA. Translate the dish name, keep a proper name as it is',
+    "recipe": '"recipe": the chosen recipe in {language_name}: {{"title": "...", "ingredients": {{"1": "...", ...}}, "steps": {{...}}, "notes": {{...}}}}. One line for every number in DATA, with the same number, the same amounts and the same meaning. Do not skip, join, or add a line',
+}
+
+LANGUAGE_NAMES = {"en": "English", "es": "Spanish", "pt": "Portuguese"}
 
 TASKS = {
     "new": "Introduce the suggestions in DATA in a few words. If DATA has no recipes, say that you found nothing close and ask the person to describe the meal in another way.",
     "refine": "Introduce the new suggestions in DATA in a few words. If DATA has no recipes, say that you found no more options.",
     "compare": "Answer the question about the recipes in DATA with their estimates. Total minutes is the time until the dish is ready to eat. For prep or cooking time, use the prep and cook minutes; when a recipe has only the total, use the total and say that it is the total time. If a recipe has no estimate, say that its time and nutrition are not available. 'The first' or 'the second' is the 'position on screen' in DATA.",
-    "confirm": "Say that the chosen recipe is shown below and wish the person a good meal. If DATA has no chosen recipe, nothing was picked: ask in one short question which of the options in DATA they want.",
+    "confirm": "Say that the chosen recipe is shown below and wish the person a good meal. If DATA has no chosen recipe, nothing was picked: ask in one short question which of the options in DATA they want. If DATA has \"recipe to translate\", also translate it, line by line.",
     "other": "Answer in one sentence and bring the chat back to food, such as asking what they would like to eat.",
 }
 
@@ -81,10 +94,44 @@ def read_message(history: list[dict], message: str, shown: list[dict], always: d
     return [{"role": "system", "content": READ_MESSAGE}, {"role": "user", "content": user}]
 
 
-def reply(kind: str, history: list[dict], message: str, data: dict) -> list[dict]:
-    system = REPLY.format(task=TASKS[kind], data=json.dumps(data, ensure_ascii=False, indent=1))
+def language_name(language: str) -> str:
+    return LANGUAGE_NAMES.get(language, f"the language with code {language}")
+
+
+def reply(kind: str, history: list[dict], message: str, data: dict, language: str, fields: list[str]) -> list[dict]:
+    """The reply call writes in the session language, not in the language of the last message (spec 010)."""
+    name = language_name(language)
+    wanted = "\n".join("- " + REPLY_FIELDS[f].format(language_name=name) for f in fields)
+    system = REPLY.format(task=TASKS[kind], data=json.dumps(data, ensure_ascii=False, indent=1),
+                          language=language, language_name=name, fields=wanted)
     earlier = [{"role": m["role"], "content": m["content"]} for m in history]
     return [{"role": "system", "content": system}, *earlier, {"role": "user", "content": message}]
+
+
+MISSING_LINES = """You translate recipe lines into {language_name} ({language}). Another model translated this recipe, but it missed some lines. Translate only the missing lines.
+
+- Use the same words for the same ingredients as the lines already translated, so the person sees one name for one food.
+- Keep the amounts and the meaning of each English line. Do not skip, join, or add a line.
+
+Answer only with a JSON object with the missing lines, by part and number, such as {{"ingredients": {{"3": "..."}}, "steps": {{"2": "..."}}}}. For a missing title, use {{"title": "..."}}."""
+
+
+def missing_lines(recipe: dict, language: str, translated: dict, missing: dict[str, list[int]]) -> list[dict]:
+    from translate import numbered
+
+    done = {part: {str(n): line for n, line in enumerate(translated[part], 1) if line}
+            for part in ("ingredients", "steps", "notes")}
+    if translated["title"]:
+        done["title"] = translated["title"]
+    user = {
+        "english recipe": {"title": recipe["title"], **numbered(recipe)},
+        "lines already translated": done,
+        "missing lines to translate": missing,
+    }
+    return [
+        {"role": "system", "content": MISSING_LINES.format(language=language, language_name=language_name(language))},
+        {"role": "user", "content": json.dumps(user, ensure_ascii=False, indent=1)},
+    ]
 
 
 ESTIMATE = """You estimate the cooking time and the nutrition of recipes. The recipes have no numbers, so give your best guess from the ingredients and the steps.

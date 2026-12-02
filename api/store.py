@@ -30,7 +30,9 @@ class Store:
         """What the graph needs for one turn: the messages and the recipes since the latest "new"."""
         async with await self._connect() as conn:
             session = await (
-                await conn.execute("SELECT part_start, this_meal, always FROM sessions WHERE id = %s", (session_id,))
+                await conn.execute(
+                    "SELECT part_start, this_meal, always, language FROM sessions WHERE id = %s", (session_id,)
+                )
             ).fetchone()
             if session is None:
                 return None
@@ -56,11 +58,12 @@ class Store:
             "latest_list": [r for r in shown if r["message_id"] == latest],
             "this_meal": session[1],
             "always": session[2],
+            "language": session[3],
         }
 
     async def save_turn(
         self, session_id: UUID, message: str, kind: str, reply: str, cards: list[dict],
-        always: dict | None = None, this_meal: dict | None = None,
+        always: dict | None = None, this_meal: dict | None = None, language: str | None = None,
     ) -> int:
         """Save the message, the reply, the recipes it showed, and the rules after this message, all together."""
         async with await self._connect() as conn, conn.transaction():
@@ -79,8 +82,8 @@ class Store:
                 # A new topic: "since the latest new" starts here.
                 await conn.execute("UPDATE sessions SET part_start = %s WHERE id = %s", (user_id, session_id))
             await conn.execute(
-                "UPDATE sessions SET this_meal = %s, always = %s WHERE id = %s",
-                (Jsonb(this_meal or {}), Jsonb(always or {}), session_id),
+                "UPDATE sessions SET this_meal = %s, always = %s, language = %s WHERE id = %s",
+                (Jsonb(this_meal or {}), Jsonb(always or {}), language, session_id),
             )
             reply_id = (
                 await (

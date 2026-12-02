@@ -31,41 +31,59 @@ ESTIMATES = {
 }
 
 
-class FakeModel:
-    """Labels each message with the next answer from the list, and writes a fixed reply.
+DEFAULT_REPLY = {"message": "Here you go.", "quick_replies": ["Something faster?", "The second one"]}
 
-    Estimate calls answer from ESTIMATES. Agent calls play the next step of `agent`: a list of
-    tool calls as (name, arguments), or a final answer as a dict.
+
+class FakeModel:
+    """Answers each call from the system prompt it gets. No real model is called.
+
+    - read the message: the next label from `labels`.
+    - estimate: from ESTIMATES.
+    - reply: the next item of `replies`, or DEFAULT_REPLY. An item can also be a function of the
+      DATA the reply call got, so a test can translate the ids it sees.
+    - the missing lines: the next item of `retries`.
+    - the recipe agent: the next step of `agent`.
     """
 
-    def __init__(self, *labels: dict, agent=(), estimates=None):
+    def __init__(self, *labels: dict, agent=(), estimates=None, replies=(), retries=(), name="fake"):
         self.labels = list(labels)
         self.agent_steps = list(agent)
         self.estimates = ESTIMATES if estimates is None else estimates
+        self.replies = list(replies)
+        self.retries = list(retries)
+        self.name = name
         self.calls = []
         self.estimate_calls = []
         self.agent_calls = []
+        self.retry_calls = []
         self._ids = count(1)
 
-    async def complete(self, messages, temperature, json_mode=False, **kwargs):
+    async def complete(self, messages, temperature, json_mode=False, think=True, model=None, **kwargs):
         json_mode = json_mode or kwargs.get("json", False)
-        if messages[0]["content"] == prompts.ESTIMATE:
+        system = messages[0]["content"]
+        if system == prompts.ESTIMATE:
             ids = [r["id"] for r in json.loads(messages[1]["content"])["recipes"]]
             self.estimate_calls.append(ids)
             rows = [{"id": i, **self.estimates[i]} for i in ids if i in self.estimates]
-            return Answer(json.dumps({"recipes": rows}), tokens=80, model="fake")
-        self.calls.append({"messages": messages, "temperature": temperature, "json": json_mode})
-        if json_mode:
-            return Answer(json.dumps(self.labels.pop(0)), tokens=100, model="fake")
-        return Answer("Here you go.", tokens=50, model="fake")
+            return Answer(json.dumps({"recipes": rows}), tokens=80, model=self.name)
+        if system.startswith("You translate recipe lines"):
+            self.retry_calls.append({"model": model, "request": json.loads(messages[1]["content"])})
+            return Answer(json.dumps(self.retries.pop(0) if self.retries else {}), tokens=40, model=model)
+        self.calls.append({"messages": messages, "temperature": temperature, "json": json_mode, "model": model})
+        if system.startswith("You are TastyAI"):
+            reply = self.replies.pop(0) if self.replies else DEFAULT_REPLY
+            if callable(reply):
+                reply = reply(json.loads(system.split("DATA:\n", 1)[1]))
+            return Answer(json.dumps(reply, ensure_ascii=False), tokens=50, model=self.name)
+        return Answer(json.dumps(self.labels.pop(0)), tokens=100, model=self.name)
 
     async def complete_with_tools(self, messages, tools, temperature):
         self.agent_calls.append([dict(m) for m in messages])
         step = self.agent_steps.pop(0)
         if isinstance(step, dict):
-            return ToolAnswer(json.dumps(step), [], tokens=60, model="fake")
+            return ToolAnswer(json.dumps(step), [], tokens=60, model=self.name)
         calls = [ToolCall(f"call_{next(self._ids)}", name, json.dumps(args)) for name, args in step]
-        return ToolAnswer("", calls, tokens=60, model="fake")
+        return ToolAnswer("", calls, tokens=60, model=self.name)
 
 
 class FakeTools:
@@ -91,9 +109,10 @@ class FakeTools:
         return [RECIPES[i] for i in ids if i in RECIPES]
 
 
-def graph_for(model, tools, saved: dict | None = None):
-    """The graph with the estimate table in memory. `saved` holds rows that already exist."""
+def graph_for(model, tools, saved: dict | None = None, translations=None):
+    """The graph with the estimate and translation tables in memory. `saved` holds estimate rows that already exist."""
     from estimates import Estimator, MemoryEstimates
     from graph import build_graph
+    from translate import MemoryTranslations
 
-    return build_graph(model, tools, Estimator(model, tools, MemoryEstimates(saved)))
+    return build_graph(model, tools, Estimator(model, tools, MemoryEstimates(saved)), translations or MemoryTranslations())

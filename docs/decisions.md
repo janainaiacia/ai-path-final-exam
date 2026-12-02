@@ -315,3 +315,32 @@ Each decision says:
 - **Decision:** the reply names the suggestions in the order of the cards, and the compare data has each recipe's position on screen.
 - **Why:** in the first real run, the reply listed the recipes in a different order than the cards. Then "the second one" meant one recipe for the person and another one for the model, and the answer about prep time was wrong.
 - **Spec:** 009
+
+
+## Step 010 — Language and translation
+
+### The session language changes only on a clear switch
+
+- **Decision:** the first message sets the session language. It changes when the person asks for a language, or when a message with at least 4 words is in another language by both the model and `lingua-py`, with confidence 0.9 or more. Full sentences score 0.93 to 0.98 in `lingua-py`; "ok", "Lasagna", and "la segunda" never reach the rule.
+- **Why:** short messages are hard to read, and a wrong switch would answer a Spanish person in English.
+- **Not chosen:** the language of every message. "ok" in a Spanish chat would get an English reply.
+- **Spec:** 010
+
+### The reply call answers in JSON and writes the translations
+
+- **Decision:** the reply call returns the message, the quick replies, the translated card titles, and, on a pick, the translated recipe as numbered lines. It is one call, not an extra one. The translated title is the title saved as shown.
+- **Why:** the model writes many languages, so no translation model is needed, and the recipe parts the person sees must be in their language.
+- **Spec:** 010
+
+### A missing line goes to the other model, with the whole recipe
+
+- **Decision:** the code checks every numbered line. A missing line is asked from the other model (Gemini when DeepSeek translated, or the reverse), with the whole English recipe and the lines already translated, with the rule "use the same words for the same ingredients". A line still missing shows the English line. Only a complete translation is saved.
+- **Why:** a missing ingredient is a safety problem. A different model is less likely to make the same mistake, and the context keeps one name for one food.
+- **Not chosen:** translating the whole recipe again, which costs about 10 times more, or showing the whole recipe in English.
+- **Spec:** 010
+
+### One translations table with a language column
+
+- **Decision:** `recipe_translations` has one row per recipe and language, with `title`, `ingredients`, `steps`, and `notes`.
+- **Why:** only picked recipes get a row, a new language is a new row, and only the loader writes the recipes table.
+- **Spec:** 010

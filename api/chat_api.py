@@ -18,6 +18,7 @@ from graph import build_graph
 from llm import ChatModel, OpenRouterChat
 from recipe_tools import McpRecipeTools, RecipeTools
 from store import Connect, Store
+from translate import PostgresTranslations
 
 log = logging.getLogger("tastyai")
 
@@ -71,12 +72,15 @@ class Estimate(BaseModel):
 
 
 class Recipe(BaseModel):
+    """The full recipe, in the session language when it is not English (spec 010)."""
+
     id: int
     title: str
     ingredients: list[str]
     steps: list[str]
     notes: list[str]
     estimate: Estimate | None = None
+    language: str = "en"
 
 
 class Step(BaseModel):
@@ -90,6 +94,10 @@ class Step(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     kind: str
+    language: str
+    """The session language, such as "es". Every reply of the session is in it."""
+    quick_replies: list[str]
+    """2 or 3 short things the person could say next, in the session language. A click sends one as the next message."""
     steps: list[Step]
     cards: list[Card] | None = None
     """Only for new and refine."""
@@ -116,7 +124,7 @@ class Message(BaseModel):
 
 def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAPI:
     store = Store(connect)
-    graph = build_graph(model, tools, Estimator(model, tools, PostgresEstimates(connect)))
+    graph = build_graph(model, tools, Estimator(model, tools, PostgresEstimates(connect)), PostgresTranslations(connect))
     app = FastAPI(title="TastyAI chat API")
 
     @app.post("/sessions", status_code=201)
@@ -135,10 +143,14 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
         kind = turn["kind"]
         cards = turn.get("cards", []) if kind in ("new", "refine") else []
         log.info(
-            "turn kind=%s language=%s search_words=%r refers_to=%s count=%s always=%s this_meal=%s",
-            kind, turn.get("language"), turn.get("search_words"), turn.get("refers_to"), turn.get("count"),
+            "turn kind=%s language=%s read_language=%s asked_language=%s search_words=%r refers_to=%s count=%s "
+            "always=%s this_meal=%s",
+            kind, turn.get("language"), turn.get("read_language"), turn.get("asked_language"),
+            turn.get("search_words"), turn.get("refers_to"), turn.get("count"),
             json.dumps(turn.get("always")), json.dumps(turn.get("this_meal")),
         )
+        if turn.get("translation"):
+            log.info("translation %s", json.dumps(turn["translation"]))
         if kind in ("new", "refine"):
             log.info(
                 "search limits=%s good_enough=%s reasons=%s agent_searches=%s relaxed=%s",
@@ -146,11 +158,14 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
                 turn.get("agent_searches"), turn.get("relaxed"),
             )
         await store.save_turn(
-            request.session_id, request.message, kind, turn["reply"], cards, turn.get("always"), turn.get("this_meal")
+            request.session_id, request.message, kind, turn["reply"], cards, turn.get("always"), turn.get("this_meal"),
+            turn.get("language"),
         )
         return ChatResponse(
             reply=turn["reply"],
             kind=kind,
+            language=turn.get("language") or "en",
+            quick_replies=turn.get("quick_replies", []),
             steps=turn["steps"],
             cards=[_short(c) for c in cards] if kind in ("new", "refine") else None,
             compared=[_short(c) for c in turn.get("compared", [])] if kind == "compare" else None,

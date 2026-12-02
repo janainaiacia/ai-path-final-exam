@@ -18,12 +18,15 @@ from typing import Annotated, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 import agent
+import language as lang
 import prompts
 import rules
+import translate
 from estimates import Estimator
 from llm import ChatModel
 from recipe_tools import RecipeTools
 from steps import step as _step
+from translate import TranslationTable
 
 KINDS = ("new", "refine", "compare", "confirm", "other")
 DEFAULT_COUNT = 3
@@ -44,8 +47,11 @@ class Turn(TypedDict, total=False):
     # The rules so far. "read the message" replaces them with the rules after this message.
     always: dict
     this_meal: dict
-    # Filled by "read the message".
+    # The session language (spec 010). Loaded from the session, and decided again after reading the message.
     language: str
+    # Filled by "read the message": the language of the last message, and the one the person asked for.
+    read_language: str
+    asked_language: str
     kind: str
     search_words: str
     # The English name of a dish the person named, or "". Only then does the search look up titles.
@@ -73,11 +79,14 @@ class Turn(TypedDict, total=False):
     new_avoids: dict
     # Filled by the reply.
     reply: str
+    quick_replies: list[str]
+    # For a confirm in another language: whether every line was translated, and which ones were missing.
+    translation: dict
     # Each node adds its steps. They are joined, not replaced.
     steps: Annotated[list[dict], operator.add]
 
 
-def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator):
+def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, translations: TranslationTable):
     async def read_message(turn: Turn) -> dict:
         started = time.perf_counter()
         answer = await model.complete(
@@ -95,13 +104,16 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator):
         count = data.get("count")
         count = max(1, min(count, MAX_COUNT)) if isinstance(count, int) and not isinstance(count, bool) else None
         search_words = data.get("search_words") if isinstance(data.get("search_words"), str) else ""
-        language = data.get("language") if isinstance(data.get("language"), str) else ""
+        read_language = lang.code(data.get("language"))
+        asked_language = lang.code(data.get("asked_language"))
         dish_name = data.get("dish_name") if isinstance(data.get("dish_name"), str) else ""
         latest_ids = [r["recipe_id"] for r in turn["latest_list"]]
         always = rules.merge_always(turn.get("always", {}), data.get("always"))
         this_meal = rules.next_this_meal(kind, turn.get("this_meal", {}), data.get("this_meal"), refers_to, latest_ids)
         return {
-            "language": language.strip().lower(),
+            "language": lang.next_language(turn.get("language"), read_language, asked_language, turn["message"]),
+            "read_language": read_language,
+            "asked_language": asked_language,
             "kind": kind,
             "search_words": search_words.strip(),
             "dish_name": dish_name.strip(),
@@ -241,6 +253,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator):
     async def reply(turn: Turn) -> dict:
         started = time.perf_counter()
         kind = turn["kind"]
+        language = turn.get("language") or lang.DEFAULT
         # A "new" message starts a new topic, so the earlier messages are not sent.
         history = [] if kind == "new" else turn["history"]
         data = {
@@ -258,8 +271,49 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator):
         }[kind]()
         if turn.get("new_avoids"):
             data["new things to avoid"] = turn["new_avoids"]
-        answer = await model.complete(prompts.reply(kind, history, turn["message"], data), temperature=0.5)
-        return {"reply": answer.text.strip(), "steps": [_step("write the reply", "model call", started, answer.tokens)]}
+
+        # What the reply call writes besides the message (spec 010). English recipes are not translated.
+        fields = ["message", "quick_replies"]
+        cards = turn.get("cards", [])
+        if kind in ("new", "refine") and cards and language != "en":
+            fields.append("titles")
+        recipe = turn.get("recipe")
+        saved = None
+        if kind == "confirm" and recipe and language != "en":
+            saved = await translations.read(recipe["id"], language)
+            if saved is None:
+                data["recipe to translate"] = {"title": recipe["title"], **translate.numbered(recipe)}
+                fields.append("recipe")
+
+        answer = await model.complete(prompts.reply(kind, history, turn["message"], data, language, fields),
+                                      temperature=0.5, json=True)
+        raw = _json(answer.text)
+        message = raw.get("message") if isinstance(raw.get("message"), str) else answer.text.strip()
+        out = {
+            "reply": message.strip(),
+            "quick_replies": [q.strip() for q in raw.get("quick_replies", []) if isinstance(q, str) and q.strip()][:3]
+            if isinstance(raw.get("quick_replies"), list) else [],
+            "steps": [_step("write the reply", "model call", started, answer.tokens)],
+        }
+        if "titles" in fields:
+            # The translated title is the title the card shows and the one saved as shown (spec 010).
+            titles = raw.get("titles") if isinstance(raw.get("titles"), dict) else {}
+            out["cards"] = [{**c, "title": _title(titles.get(str(c["id"])), c["title"])} for c in cards]
+        if recipe:
+            out["recipe"] = {**recipe, "language": "en"}
+            if saved is not None:
+                out["recipe"] = {**recipe, **saved, "language": language}
+                out["translation"] = {"complete": True, "missing": [], "reused": True}
+            elif "recipe" in fields:
+                started = time.perf_counter()
+                done = await translate.complete_translation(model, recipe, language, raw.get("recipe"), answer.model)
+                if done.retried:
+                    out["steps"].append(_step("translate the missing lines", "model call", started, done.tokens))
+                if done.complete:
+                    await translations.save(recipe["id"], language, done.recipe, answer.model)
+                out["recipe"] = {**recipe, **done.recipe, "language": language}
+                out["translation"] = {"complete": done.complete, "missing": done.missing, "reused": False}
+        return out
 
     graph = StateGraph(Turn)
     graph.add_node("read the message", read_message)
@@ -312,6 +366,10 @@ def _search_data(turn: Turn) -> dict:
     return data
 
 
+def _title(translated, english: str) -> str:
+    return translated.strip() if isinstance(translated, str) and translated.strip() else english
+
+
 def _position(turn: Turn, recipe_id: int) -> int | None:
     """The position of a recipe in the latest list, the list the person sees last."""
     return next((r["position"] for r in turn["latest_list"] if r["recipe_id"] == recipe_id), None)
@@ -324,7 +382,7 @@ def _suggestions(turn: Turn) -> list:
     """The cards for the reply, with their estimates. A named recipe with an avoided ingredient says which one (spec 004)."""
     out = []
     for card in turn.get("cards", []):
-        item = _with_estimate(card["title"], card.get("estimate"))
+        item = {"id": card["id"], **_with_estimate(card["title"], card.get("estimate"))}
         if card.get("avoided"):
             item["has avoided ingredients"] = card["avoided"]
         out.append(item)

@@ -207,7 +207,7 @@ def test_when_nothing_is_close_the_reply_says_the_dish_is_not_in_the_collection(
 def test_the_reply_gets_the_estimates_of_the_cards():
     _, model, _ = run({"kind": "new", "search_words": "chicken"})
     first = reply_data(model)["suggestions"][0]
-    assert first == {"title": "Chicken Cacciatore",
+    assert first == {"id": 4280, "title": "Chicken Cacciatore",
                      "estimate": {"total minutes": 60, "carbs g per serving": 10, "calories per serving": 400}}
 
 

@@ -10,6 +10,11 @@ PRIMARY = "deepseek/deepseek-v4.1-flash"
 FALLBACK = "google/gemini-3.1-flash-lite"
 
 
+def other_model(model: str) -> str:
+    """The other of the two models. A retry asks it, so the same mistake is less likely (spec 010)."""
+    return PRIMARY if model == FALLBACK else FALLBACK
+
+
 @dataclass
 class Answer:
     text: str
@@ -36,7 +41,9 @@ class ToolAnswer:
 
 
 class ChatModel(Protocol):
-    async def complete(self, messages: list[dict], temperature: float, json: bool = False, think: bool = True) -> Answer: ...
+    async def complete(
+        self, messages: list[dict], temperature: float, json: bool = False, think: bool = True, model: str | None = None
+    ) -> Answer: ...
 
     async def complete_with_tools(self, messages: list[dict], tools: list[dict], temperature: float) -> ToolAnswer: ...
 
@@ -45,15 +52,21 @@ class OpenRouterChat:
     def __init__(self, api_key: str):
         self._client = AsyncOpenAI(api_key=api_key, base_url="https://openrouter.ai/api/v1")
 
-    async def complete(self, messages: list[dict], temperature: float, json: bool = False, think: bool = True) -> Answer:
-        """think=False turns off the model's reasoning, for a simple task where speed matters more."""
+    async def complete(
+        self, messages: list[dict], temperature: float, json: bool = False, think: bool = True, model: str | None = None
+    ) -> Answer:
+        """think=False turns off the model's reasoning, for a simple task where speed matters more.
+
+        model asks one model only, with no fallback: the retry of a translation asks the other model.
+        """
         extra = {"response_format": {"type": "json_object"}} if json else {}
+        # OpenRouter tries the next model in this list when the first one fails.
+        models = [model] if model else [PRIMARY, FALLBACK]
         response = await self._client.chat.completions.create(
-            model=PRIMARY,
+            model=models[0],
             messages=messages,
             temperature=temperature,
-            # OpenRouter tries the next model in this list when the first one fails.
-            extra_body={"models": [PRIMARY, FALLBACK], **({} if think else {"reasoning": {"enabled": False}})},
+            extra_body={"models": models, **({} if think else {"reasoning": {"enabled": False}})},
             **extra,
         )
         tokens = response.usage.total_tokens if response.usage else 0

@@ -5,3 +5,4 @@ mcp==2.3.0
 openai==3.52.0
 psycopg[binary]==3.2.6
 uvicorn==0.54.0
+lingua-language-detector==2.2.0
