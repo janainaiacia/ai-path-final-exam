@@ -85,6 +85,8 @@ class Estimated:
     estimates: dict[int, dict]
     model_calls: int = 0
     tokens: int = 0
+    cost: float = 0.0
+    model: str | None = None
     new_ids: list[int] = field(default_factory=list)
 
 
@@ -112,21 +114,23 @@ class Estimator:
         batches = [texts[n : n + BATCH] for n in range(0, len(texts), BATCH)]
         answers = await asyncio.gather(*(self._ask(batch) for batch in batches))
         result = Estimated(found, model_calls=len(batches))
-        for rows, tokens, model in answers:
+        for rows, tokens, model, cost in answers:
             result.tokens += tokens
+            result.cost += cost
+            result.model = model
             await self.table.save(rows, model)
             result.estimates |= rows
             result.new_ids += list(rows)
         return result
 
-    async def _ask(self, recipes: list[dict]) -> tuple[dict[int, dict], int, str]:
+    async def _ask(self, recipes: list[dict]) -> tuple[dict[int, dict], int, str, float]:
         # No reasoning: a guess from the recipe text does not need it, and with it one call took
         # over a minute for 10 recipes. Without it, about 3 seconds, with numbers in the same range.
         answer = await self._model.complete(
             prompts.estimate([_short(r) for r in recipes]), temperature=0, json=True, think=False
         )
         wanted = {r["id"] for r in recipes}
-        return parse(answer.text, wanted), answer.tokens, answer.model
+        return parse(answer.text, wanted), answer.tokens, answer.model, answer.cost
 
 
 def parse(text: str, wanted: set[int]) -> dict[int, dict]:

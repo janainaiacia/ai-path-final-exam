@@ -344,3 +344,31 @@ Each decision says:
 - **Decision:** `recipe_translations` has one row per recipe and language, with `title`, `ingredients`, `steps`, and `notes`.
 - **Why:** only picked recipes get a row, a new language is a new row, and only the loader writes the recipes table.
 - **Spec:** 010
+
+
+## Step 011 — The four screens
+
+### The design is the source for the look
+
+- **Decision:** spec 011 links the design, and the colors and fonts live in one theme file, `react/src/theme.css`. The screens use only the names of the colors.
+- **Why:** a hex value in the spec and in each screen would drift from the design.
+- **Spec:** 011
+
+### The browser talks to one address
+
+- **Decision:** the screens call the API under `/api`. In Docker, nginx serves the screens and sends `/api` to the API container. In development, Vite does the same.
+- **Why:** no CORS rules in the API, and the screen never knows where the API runs.
+- **Not chosen:** CORS on the API with a second address in the browser.
+- **Spec:** 011
+
+### The cost on the screen is the real cost
+
+- **Decision:** every model call asks OpenRouter for its cost, and each step of `POST /chat` carries its model and its cost.
+- **Why:** the "Last reply" box shows the cost, and a cost from my own price table could be wrong.
+- **Spec:** 011
+
+### Insights starts closed on a narrow screen
+
+- **Decision:** below 900 px, Insights opens over the chat, so it starts closed and has a close button.
+- **Why:** at phone width it covered the whole chat.
+- **Spec:** 011

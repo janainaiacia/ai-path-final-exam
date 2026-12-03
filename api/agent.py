@@ -66,7 +66,7 @@ async def run(model: ChatModel, tools: RecipeTools, estimator: Estimator, reques
     for _ in range(MAX_MODEL_CALLS):
         started = time.perf_counter()
         answer = await model.complete_with_tools(messages, prompts.AGENT_TOOLS, temperature=0)
-        result.steps.append(step("recipe agent", "agent", started, answer.tokens))
+        result.steps.append(step("recipe agent", "agent", started, answer.tokens, answer.model, answer.cost))
         if not answer.tool_calls:
             answer_text = answer.text
             break
@@ -140,7 +140,7 @@ async def _estimate(ids: list[int], estimator: Estimator, into: dict, result: Re
     started = time.perf_counter()
     estimated = await estimator.estimate(ids)
     if estimated.model_calls:
-        result.steps.append(step("agent: estimate recipes", "API tool", started, estimated.tokens))
+        result.steps.append(step("agent: estimate recipes", "API tool", started, estimated.tokens, estimated.model, estimated.cost))
     for i, value in estimated.estimates.items():
         if i in into:
             into[i]["estimate"] = value

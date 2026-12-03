@@ -125,7 +125,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             # A "new" message starts the meal again, so all of its rules are new.
             "newest_rules": rules.newest_rules({} if kind == "new" else turn.get("this_meal", {}), this_meal),
             "new_avoids": rules.new_avoids(turn.get("always", {}), turn.get("this_meal", {}), always, this_meal),
-            "steps": [_step("read the message", "model call", started, answer.tokens)],
+            "steps": [_step("read the message", "model call", started, answer.tokens, answer.model, answer.cost)],
         }
 
     async def search(turn: Turn) -> dict:
@@ -220,7 +220,8 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
     async def _estimates(ids: list[int], recipes: list[dict] | None = None) -> tuple[dict, list[dict]]:
         started = time.perf_counter()
         estimated = await estimator.estimate(ids, recipes)
-        steps = [_step("estimate recipes", "API tool", started, estimated.tokens)] if estimated.model_calls else []
+        steps = ([_step("estimate recipes", "API tool", started, estimated.tokens, estimated.model, estimated.cost)]
+                 if estimated.model_calls else [])
         return estimated.estimates, steps
 
     async def compare(turn: Turn) -> dict:
@@ -293,7 +294,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             "reply": message.strip(),
             "quick_replies": [q.strip() for q in raw.get("quick_replies", []) if isinstance(q, str) and q.strip()][:3]
             if isinstance(raw.get("quick_replies"), list) else [],
-            "steps": [_step("write the reply", "model call", started, answer.tokens)],
+            "steps": [_step("write the reply", "model call", started, answer.tokens, answer.model, answer.cost)],
         }
         if "titles" in fields:
             # The translated title is the title the card shows and the one saved as shown (spec 010).
@@ -308,7 +309,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
                 started = time.perf_counter()
                 done = await translate.complete_translation(model, recipe, language, raw.get("recipe"), answer.model)
                 if done.retried:
-                    out["steps"].append(_step("translate the missing lines", "model call", started, done.tokens))
+                    out["steps"].append(_step("translate the missing lines", "model call", started, done.tokens, done.model, done.cost))
                 if done.complete:
                     await translations.save(recipe["id"], language, done.recipe, answer.model)
                 out["recipe"] = {**recipe, **done.recipe, "language": language}

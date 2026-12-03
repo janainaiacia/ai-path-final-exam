@@ -71,6 +71,8 @@ class Translated:
     missing: list[str] = field(default_factory=list)
     retried: bool = False
     tokens: int = 0
+    cost: float = 0.0
+    model: str | None = None
 
 
 def numbered(recipe: dict) -> dict:
@@ -144,7 +146,7 @@ async def complete_translation(model: ChatModel, recipe: dict, language: str, ra
         prompts.missing_lines(recipe, language, translation, missing), temperature=0, json=True,
         think=False, model=other_model(first_model),
     )
-    result.tokens = answer.tokens
+    result.tokens, result.cost, result.model = answer.tokens, answer.cost, answer.model
     translation = fill(translation, _json(answer.text))
     result.recipe = with_english(translation, recipe)
     result.complete = not missing_lines(translation)

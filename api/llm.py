@@ -10,6 +10,14 @@ PRIMARY = "deepseek/deepseek-v4.1-flash"
 FALLBACK = "google/gemini-3.1-flash-lite"
 
 
+def _cost(usage) -> float:
+    """OpenRouter adds the cost of the call to the usage, when the request asks for it."""
+    value = getattr(usage, "cost", None) if usage else None
+    if value is None and usage is not None:
+        value = (usage.model_extra or {}).get("cost")
+    return float(value) if isinstance(value, (int, float)) else 0.0
+
+
 def other_model(model: str) -> str:
     """The other of the two models. A retry asks it, so the same mistake is less likely (spec 010)."""
     return PRIMARY if model == FALLBACK else FALLBACK
@@ -20,6 +28,8 @@ class Answer:
     text: str
     tokens: int
     model: str
+    # The real cost of the call in US dollars, as OpenRouter reports it. 0 when it does not say.
+    cost: float = 0.0
 
 
 @dataclass
@@ -38,6 +48,7 @@ class ToolAnswer:
     tool_calls: list[ToolCall]
     tokens: int
     model: str
+    cost: float = 0.0
 
 
 class ChatModel(Protocol):
@@ -66,11 +77,11 @@ class OpenRouterChat:
             model=models[0],
             messages=messages,
             temperature=temperature,
-            extra_body={"models": models, **({} if think else {"reasoning": {"enabled": False}})},
+            extra_body={"models": models, "usage": {"include": True}, **({} if think else {"reasoning": {"enabled": False}})},
             **extra,
         )
         tokens = response.usage.total_tokens if response.usage else 0
-        return Answer(response.choices[0].message.content or "", tokens, response.model)
+        return Answer(response.choices[0].message.content or "", tokens, response.model, _cost(response.usage))
 
     async def complete_with_tools(self, messages: list[dict], tools: list[dict], temperature: float) -> ToolAnswer:
         response = await self._client.chat.completions.create(
@@ -78,9 +89,9 @@ class OpenRouterChat:
             messages=messages,
             tools=tools,
             temperature=temperature,
-            extra_body={"models": [PRIMARY, FALLBACK]},
+            extra_body={"models": [PRIMARY, FALLBACK], "usage": {"include": True}},
         )
         message = response.choices[0].message
         calls = [ToolCall(c.id, c.function.name, c.function.arguments) for c in message.tool_calls or []]
         tokens = response.usage.total_tokens if response.usage else 0
-        return ToolAnswer(message.content or "", calls, tokens, response.model)
+        return ToolAnswer(message.content or "", calls, tokens, response.model, _cost(response.usage))

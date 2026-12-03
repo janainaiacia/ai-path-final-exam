@@ -89,6 +89,10 @@ class Step(BaseModel):
     """agent, model call, MCP tool, API tool, or function."""
     latency_ms: int
     tokens: int
+    model: str | None = None
+    """The model that answered, only for a step that called one."""
+    cost: float = 0.0
+    """The real cost of the step in US dollars, as OpenRouter reports it."""
 
 
 class ChatResponse(BaseModel):
@@ -105,6 +109,13 @@ class ChatResponse(BaseModel):
     """Only for compare."""
     recipe: Recipe | None = None
     """Only for confirm."""
+
+
+class SessionInfo(BaseModel):
+    id: UUID
+    title: str | None
+    language: str | None
+    """The session language, such as "es". Empty before the first message."""
 
 
 class SessionItem(BaseModel):
@@ -176,6 +187,14 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
     async def sessions() -> list[SessionItem]:
         """The chats with at least one message, newest first."""
         return await store.list_sessions()
+
+    @app.get("/sessions/{session_id}")
+    async def session(session_id: UUID) -> SessionInfo:
+        """One chat: its title and its language."""
+        found = await store.get_session(session_id)
+        if found is None:
+            raise HTTPException(404, "Session not found.")
+        return found
 
     @app.get("/sessions/{session_id}/messages")
     async def messages(session_id: UUID) -> list[Message]:

@@ -65,7 +65,7 @@ class FakeModel:
             ids = [r["id"] for r in json.loads(messages[1]["content"])["recipes"]]
             self.estimate_calls.append(ids)
             rows = [{"id": i, **self.estimates[i]} for i in ids if i in self.estimates]
-            return Answer(json.dumps({"recipes": rows}), tokens=80, model=self.name)
+            return Answer(json.dumps({"recipes": rows}), tokens=80, model=self.name, cost=0.0001)
         if system.startswith("You translate recipe lines"):
             self.retry_calls.append({"model": model, "request": json.loads(messages[1]["content"])})
             return Answer(json.dumps(self.retries.pop(0) if self.retries else {}), tokens=40, model=model)
@@ -74,8 +74,8 @@ class FakeModel:
             reply = self.replies.pop(0) if self.replies else DEFAULT_REPLY
             if callable(reply):
                 reply = reply(json.loads(system.split("DATA:\n", 1)[1]))
-            return Answer(json.dumps(reply, ensure_ascii=False), tokens=50, model=self.name)
-        return Answer(json.dumps(self.labels.pop(0)), tokens=100, model=self.name)
+            return Answer(json.dumps(reply, ensure_ascii=False), tokens=50, model=self.name, cost=0.0002)
+        return Answer(json.dumps(self.labels.pop(0)), tokens=100, model=self.name, cost=0.0003)
 
     async def complete_with_tools(self, messages, tools, temperature):
         self.agent_calls.append([dict(m) for m in messages])

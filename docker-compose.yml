@@ -88,5 +88,14 @@ services:
       mcp:
         condition: service_started
 
+  # Spec 011: the React screens. Open http://localhost:3000. nginx sends /api to the chat API.
+  react:
+    build: ./react
+    ports:
+      - "${REACT_HOST_PORT:-3000}:80"
+    depends_on:
+      api:
+        condition: service_started
+
 volumes:
   pgdata:

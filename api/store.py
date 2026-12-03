@@ -101,6 +101,14 @@ class Store:
                 )
         return reply_id
 
+    async def get_session(self, session_id: UUID) -> dict | None:
+        """One chat: its title and its language (spec 010), for the screen."""
+        async with await self._connect() as conn:
+            row = await (
+                await conn.execute("SELECT id, title, language FROM sessions WHERE id = %s", (session_id,))
+            ).fetchone()
+        return {"id": row[0], "title": row[1], "language": row[2]} if row else None
+
     async def list_sessions(self) -> list[dict]:
         """The chats with at least one message, newest first."""
         async with await self._connect() as conn:

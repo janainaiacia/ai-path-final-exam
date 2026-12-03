@@ -133,3 +133,22 @@ def test_rules_are_saved_on_the_session_between_messages(client_for):
     assert tools.searches[0]["avoid"] == ["peanuts", "mushrooms"]
     assert tools.searches[1]["avoid"] == ["peanuts", "mushrooms"]
     assert tools.searches[1]["query"] == "quick thai dinner"
+
+
+def test_steps_with_a_model_carry_the_model_and_the_cost(client_for):
+    client, _ = client_for(NEW)
+    session = client.post("/sessions").json()["id"]
+    steps = chat(client, session, "chicken cacciatore")["steps"]
+    by_name = {s["name"]: s for s in steps}
+    assert by_name["read the message"]["model"] == "fake" and by_name["read the message"]["cost"] == 0.0003
+    assert by_name["search recipes"]["model"] is None and by_name["search recipes"]["cost"] == 0.0
+    assert by_name["estimate recipes"]["cost"] == 0.0001
+
+
+def test_get_session_returns_the_title_and_the_language(client_for):
+    client, _ = client_for({"kind": "new", "refers_to": [], "count": None, "language": "es"})
+    session = client.post("/sessions").json()["id"]
+    assert client.get(f"/sessions/{session}").json() == {"id": session, "title": None, "language": None}
+    chat(client, session, "Quiero pollo cacciatore")
+    assert client.get(f"/sessions/{session}").json() == {"id": session, "title": "Quiero pollo cacciatore", "language": "es"}
+    assert client.get("/sessions/00000000-0000-0000-0000-000000000000").status_code == 404
