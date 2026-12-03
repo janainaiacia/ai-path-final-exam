@@ -38,6 +38,8 @@ class Turn(TypedDict, total=False):
 
     session_id: str
     message: str
+    # The recipe id of a card the person clicked (spec 011). Then the code knows the pick, and no model reads the message.
+    picked_id: int | None
     # The messages since the latest "new", before this message: {"role", "content"}.
     history: list[dict]
     # Every recipe shown since the latest "new": {"recipe_id", "title", "position", "message_id"}.
@@ -89,6 +91,9 @@ class Turn(TypedDict, total=False):
 def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, translations: TranslationTable):
     async def read_message(turn: Turn) -> dict:
         started = time.perf_counter()
+        shown_ids = {r["recipe_id"] for r in turn["shown"]}
+        if turn.get("picked_id") in shown_ids:
+            return _picked(turn, started)
         answer = await model.complete(
             prompts.read_message(
                 turn["history"], turn["message"], turn["shown"], turn.get("always", {}), turn.get("this_meal", {})
@@ -99,7 +104,6 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         data = _json(answer.text)
         kind = data.get("kind") if data.get("kind") in KINDS else "other"
         # The model suggests, and the code decides: only ids that this chat really showed.
-        shown_ids = {r["recipe_id"] for r in turn["shown"]}
         refers_to = [i for i in _ints(data.get("refers_to")) if i in shown_ids]
         count = data.get("count")
         count = max(1, min(count, MAX_COUNT)) if isinstance(count, int) and not isinstance(count, bool) else None
@@ -341,6 +345,29 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
     return graph.compile()
 
 
+def _picked(turn: Turn, started: float) -> dict:
+    """A click on a card is a pick with one right answer: a confirm of that recipe. No model reads it.
+
+    The rules stay as they are, and the session language does not change.
+    """
+    language = lang.next_language(turn.get("language"), "", "", turn["message"])
+    return {
+        "language": language,
+        "read_language": "",
+        "asked_language": "",
+        "kind": "confirm",
+        "search_words": "",
+        "dish_name": "",
+        "refers_to": [turn["picked_id"]],
+        "count": None,
+        "always": rules.merge_always(turn.get("always", {}), {}),
+        "this_meal": rules.clean_this_meal(turn.get("this_meal", {})),
+        "newest_rules": [],
+        "new_avoids": {},
+        "steps": [_step("pick from a card", "function", started)],
+    }
+
+
 def _cards(chosen: list[dict]) -> list[dict]:
     return [
         {"position": i, "id": c["id"], "title": c["title"], "avoided": c.get("avoided", []),
@@ -351,11 +378,14 @@ def _cards(chosen: list[dict]) -> list[dict]:
 
 def _search_data(turn: Turn) -> dict:
     data = {"suggestions": _suggestions(turn)}
-    # What the person said ("peanuts", "vegetarian diet"), not the long list of every word.
+    # What the person said ("peanuts", "seafood"), not the long list of every word.
     avoided = rules.said_avoids(turn.get("always", {}), turn.get("this_meal", {}))
     if avoided:
         # The search already left these out, so the reply can say it without asking the person to check.
         data["the search left out recipes with"] = avoided
+    diets = rules.said_diets(turn.get("always", {}), turn.get("this_meal", {}))
+    if diets:
+        data["every suggestion fits the diet"] = diets
     limits = rules.active(turn.get("limits", {}))
     if limits:
         data["rules"] = [RULE_TEXT[rule].format(value) for rule, value in limits.items()]

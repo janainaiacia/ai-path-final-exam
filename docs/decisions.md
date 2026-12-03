@@ -372,3 +372,29 @@ Each decision says:
 - **Decision:** below 900 px, Insights opens over the chat, so it starts closed and has a close button.
 - **Why:** at phone width it covered the whole chat.
 - **Spec:** 011
+
+### A click on a card picks the recipe without a model
+
+- **Decision:** each card has a "Choose this recipe" button. The click adds a normal message, such as "I'll take Vegetarian Fusilli", and sends the recipe id. When that id was shown in the chat, the code makes it a `confirm` of that recipe and skips the read-the-message call.
+- **Why:** a click has one right answer. It took 1.3 seconds instead of about 17, and the model cannot misread "option 2".
+- **Not chosen:** sending only the text, so the model reads it like a typed message.
+- **Spec:** 011 (Changes, 2026-12-03)
+
+### The reply gets the diet apart from the avoided foods
+
+- **Decision:** the reply data has the avoided foods in one field, and the diet, such as "vegetarian", in another field: "every suggestion fits the diet".
+- **Why:** with "vegetarian diet" in the list of avoided foods, the reply said things like "none of them carry the vegetarian diet tag".
+- **Spec:** 008, 011
+
+### An old chat rebuilds its picks and compares from ids
+
+- **Decision:** the reply row keeps the picked recipe id and the compared ids (`V5_1`). Opening the chat rebuilds the recipe, the estimate, and the translation from their tables, with no model call.
+- **Why:** a pick said "shown below" with nothing below it. Ids are small and never go out of date, and the texts are already saved once.
+- **Not chosen:** saving the whole recipe as JSON on the reply row. It would copy the same text into every chat that picks it.
+- **Spec:** 011 (Changes, 2026-12-03)
+
+### A deleted chat is not a dead end
+
+- **Decision:** when the API answers 404 for a chat, the screen starts a new chat with the message, or opens a new chat, and shows a short note.
+- **Why:** after I cleaned up test chats, a tab that was still open on one of them showed "Session not found" and the message was lost.
+- **Spec:** 011 (Changes, 2026-12-03)

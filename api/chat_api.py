@@ -30,6 +30,8 @@ class NewSession(BaseModel):
 class ChatRequest(BaseModel):
     session_id: UUID
     message: str = Field(min_length=1, max_length=2000)
+    recipe_id: int | None = None
+    """The card the person clicked, if any. It must be a recipe shown in this chat; otherwise the message is read as usual."""
 
 
 class Card(BaseModel):
@@ -131,11 +133,17 @@ class Message(BaseModel):
     kind: str | None
     created_at: datetime
     cards: list[Card]
+    recipe: Recipe | None = None
+    """For a pick: the full recipe again, with its estimate, in the chat language when it was translated."""
+    compared: list[Compared] | None = None
+    """For a compare: the recipes side by side again."""
 
 
 def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAPI:
     store = Store(connect)
-    graph = build_graph(model, tools, Estimator(model, tools, PostgresEstimates(connect)), PostgresTranslations(connect))
+    estimator = Estimator(model, tools, PostgresEstimates(connect))
+    translations = PostgresTranslations(connect)
+    graph = build_graph(model, tools, estimator, translations)
     app = FastAPI(title="TastyAI chat API")
 
     @app.post("/sessions", status_code=201)
@@ -149,7 +157,8 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
         loaded = await store.load_turn(request.session_id)
         if loaded is None:
             raise HTTPException(404, "Session not found. Start one with POST /sessions.")
-        turn = await graph.ainvoke({"session_id": str(request.session_id), "message": request.message, **loaded, "steps": []})
+        turn = await graph.ainvoke({"session_id": str(request.session_id), "message": request.message,
+                                    "picked_id": request.recipe_id, **loaded, "steps": []})
 
         kind = turn["kind"]
         cards = turn.get("cards", []) if kind in ("new", "refine") else []
@@ -168,9 +177,12 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
                 json.dumps(turn.get("limits")), turn.get("good_enough"), turn.get("reasons"),
                 turn.get("agent_searches"), turn.get("relaxed"),
             )
+        picked = turn.get("recipe") if kind == "confirm" else None
         await store.save_turn(
             request.session_id, request.message, kind, turn["reply"], cards, turn.get("always"), turn.get("this_meal"),
             turn.get("language"),
+            recipe_id=picked["id"] if picked else None,
+            compared_ids=[c["id"] for c in turn.get("compared", [])] if kind == "compare" else None,
         )
         return ChatResponse(
             reply=turn["reply"],
@@ -202,7 +214,41 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
         found = await store.list_messages(session_id)
         if found is None:
             raise HTTPException(404, "Session not found.")
-        return found
+        return await _with_picks_and_compares(found, session_id)
+
+    async def _with_picks_and_compares(found: list[dict], session_id: UUID) -> list[dict]:
+        """An old chat shows its picks and compares again, from what is already saved (spec 011, Changes).
+
+        No model runs: the recipe text comes from get_recipes, and the estimate and the translation
+        from their tables. A recipe with no saved translation shows in English.
+        """
+        picked = list(dict.fromkeys(m["recipe_id"] for m in found if m["recipe_id"]))
+        compared = [i for m in found for i in m["compared_ids"]]
+        if not picked and not compared:
+            return found
+        language = (await store.get_session(session_id) or {}).get("language")
+        try:
+            recipes = {r["id"]: r for r in await tools.get(picked)} if picked else {}
+        except Exception:
+            # The history still opens when the MCP server is down. The picks then show only their text.
+            log.exception("get_recipes failed while opening session %s", session_id)
+            recipes = {}
+        estimates = await estimator.saved([*picked, *compared])
+        titles = {c["id"]: c["title"] for m in found for c in m["cards"]}
+        out = []
+        for m in found:
+            item = dict(m)
+            recipe = recipes.get(m["recipe_id"])
+            if recipe:
+                item["recipe"] = {**recipe, "estimate": estimates.get(recipe["id"]), "language": "en"}
+                translated = await translations.read(recipe["id"], language) if language and language != "en" else None
+                if translated:
+                    item["recipe"] |= {**translated, "language": language}
+            if m["compared_ids"]:
+                item["compared"] = [_short({"id": i, "title": titles[i], "estimate": estimates.get(i)})
+                                    for i in m["compared_ids"] if i in titles]
+            out.append(item)
+        return out
 
     return app
 

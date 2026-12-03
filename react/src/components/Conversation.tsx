@@ -29,10 +29,12 @@ interface Props {
   quickReplies: string[];
   sending: boolean;
   error: string | null;
+  notice?: string | null;
   onSend: (text: string) => void;
+  onPick: (card: Card) => void;
 }
 
-export function Conversation({ items, language, quickReplies, sending, error, onSend }: Props) {
+export function Conversation({ items, language, quickReplies, sending, error, notice, onSend, onPick }: Props) {
   const [draft, setDraft] = useState("");
   const log = useRef<HTMLDivElement>(null);
 
@@ -74,7 +76,9 @@ export function Conversation({ items, language, quickReplies, sending, error, on
               <span className="bot-avatar"><Leaf /></span>
               <div className="bot-body">
                 <p className="bot-text">{item.content}</p>
-                {item.cards && item.cards.length > 0 && <RecipeCards cards={item.cards} language={language} />}
+                {item.cards && item.cards.length > 0 && (
+                  <RecipeCards cards={item.cards} language={language} onPick={onPick} disabled={sending} />
+                )}
                 {item.compared && item.compared.length > 0 && <Comparison rows={item.compared} language={language} />}
                 {item.recipe && <FullRecipe recipe={item.recipe} />}
               </div>
@@ -87,6 +91,7 @@ export function Conversation({ items, language, quickReplies, sending, error, on
             <div className="bot-body"><p className="bot-text muted">TastyAI is thinking…</p></div>
           </div>
         )}
+        {notice && <p role="status" className="notice">{notice}</p>}
         {error && <p role="alert" className="error">{error}</p>}
       </div>
       <div className="composer">

@@ -205,3 +205,102 @@ describe("the app", () => {
     expect(screen.getByText("A low-carb Italian dinner")).toBeTruthy();
   });
 });
+
+describe("picking a card", () => {
+  it("adds a message in the chat language and sends the recipe id", async () => {
+    const sent = fakeApi([
+      { reply: "Aquí tienes tres cenas.", kind: "new", language: "es", quick_replies: [], steps: STEPS, compared: null, recipe: null,
+        cards: [{ position: 1, id: 1, title: "Pizza", minutes: 55, calories: 700, carbs_g: 16 },
+                { position: 2, id: 872224, title: "Lasaña de calabacín en sartén", minutes: 35, calories: 320, carbs_g: 5 }] },
+      { reply: "¡Buena elección!", kind: "confirm", language: "es", quick_replies: [], steps: STEPS, cards: null, compared: null, recipe: RECIPE },
+    ]);
+    render(<App />);
+    fireEvent.click(screen.getByText("Una cena vegana en 20 minutos"));
+    await screen.findByText("Aquí tienes tres cenas.");
+    // The session language comes from the reply, so the button speaks Spanish.
+    fireEvent.click(screen.getAllByRole("button", { name: "Elegir esta receta" })[1]);
+    await screen.findByText("¡Buena elección!");
+    expect(sent.filter((s) => s.path === "/chat").at(-1)?.body)
+      .toEqual({ session_id: SESSION, message: "Me quedo con Lasaña de calabacín en sartén", recipe_id: 872224 });
+    expect(screen.getByText("Me quedo con Lasaña de calabacín en sartén")).toBeTruthy();
+    expect(screen.getByText("Tu receta")).toBeTruthy();
+  });
+
+  it("a card without onPick has no button", () => {
+    render(<RecipeCard language="en" card={{ position: 1, id: 1, title: "Plain", minutes: 10, calories: 100, carbs_g: 5 }} />);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("a chat that no longer exists", () => {
+  const OLD = "11111111-2222-3333-4444-555555555555";
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+  it("starts a new chat with the message instead of losing it", async () => {
+    const chats: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = url.replace(/^\/api/, "");
+      if (path === "/sessions" && init?.method === "POST") return json({ id: SESSION });
+      if (path === "/sessions") return json([]);
+      if (path === `/sessions/${OLD}`) return json({ id: OLD, title: "Old", language: "pt" });
+      if (path.endsWith("/messages")) return json([]);
+      if (path === "/chat") {
+        const body = JSON.parse(init!.body as string);
+        chats.push(body);
+        if (body.session_id === OLD) return json({ detail: "Session not found. Start one with POST /sessions." }, 404);
+        return json({ reply: "Claro, aqui estão outras.", kind: "new", language: "pt", quick_replies: [], steps: STEPS,
+          cards: null, compared: null, recipe: null });
+      }
+      return json({}, 404);
+    }));
+    window.location.hash = `#/s/${OLD}`;
+    render(<App />);
+    await screen.findByText("Old");
+    fireEvent.change(screen.getByLabelText("Message TastyAI"), { target: { value: "poderia me dar outras sugestões" } });
+    fireEvent.click(screen.getByLabelText("Send message"));
+    await screen.findByText("Claro, aqui estão outras.");
+    expect(chats).toEqual([
+      { session_id: OLD, message: "poderia me dar outras sugestões" },
+      { session_id: SESSION, message: "poderia me dar outras sugestões" },
+    ]);
+    expect(window.location.hash).toBe(`#/s/${SESSION}`);
+    expect(screen.getByRole("status").textContent).toContain("That chat no longer exists");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("opening a deleted chat goes to a new chat with a note", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      url === "/api/sessions" ? json([]) : json({ detail: "Session not found." }, 404)));
+    window.location.hash = `#/s/${OLD}`;
+    render(<App />);
+    await waitFor(() => expect(window.location.hash).toBe("#/"));
+    expect(screen.getByRole("status").textContent).toContain("That chat no longer exists");
+    expect(screen.getByText("What would you like to eat today?")).toBeTruthy();
+  });
+});
+
+describe("opening an old chat", () => {
+  it("shows its comparison and its full recipe again", async () => {
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = url.replace(/^\/api/, "");
+      if (path === "/sessions") return json([]);
+      if (path === `/sessions/${SESSION}`) return json({ id: SESSION, title: "Cena", language: "es" });
+      if (path === `/sessions/${SESSION}/messages`) return json([
+        { id: 1, role: "user", content: "¿Cuál es más rápida?", kind: "compare", created_at: "", cards: [] },
+        { id: 2, role: "assistant", content: "La primera.", kind: null, created_at: "", cards: [], recipe: null,
+          compared: [{ id: 1, title: "Pizza", minutes: 55, calories: 700, carbs_g: 16 }] },
+        { id: 3, role: "user", content: "La segunda", kind: "confirm", created_at: "", cards: [] },
+        { id: 4, role: "assistant", content: "¡Buena elección!", kind: null, created_at: "", cards: [], recipe: RECIPE, compared: null },
+      ]);
+      return json({});
+    }));
+    window.location.hash = `#/s/${SESSION}`;
+    render(<App />);
+    await screen.findByText("¡Buena elección!");
+    expect(screen.getByText("Comparación")).toBeTruthy();
+    expect(screen.getByText("Lasaña de calabacín en sartén")).toBeTruthy();
+    expect(screen.getByText("Tu receta")).toBeTruthy();
+  });
+});

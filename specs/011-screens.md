@@ -29,6 +29,24 @@ The product is a React app, not a terminal. The four screens in my design are Ne
 - I keep my own text and layout from the design. I do not replace it with a generic chat.
 - The UI talks only to the API. It does not call OpenRouter.
 
+## Changes
+
+### 2026-12-03 — pick a recipe by clicking its card
+
+Before this change, the person could pick a recipe only by writing a message, such as "the second one", or with a quick reply. Now each card has a "Choose this recipe" button, in the language of the chat, such as "Elegir esta receta". A click anywhere on the card does the same.
+
+The click adds a normal message to the chat, such as "I'll take Vegetarian Fusilli", so the history still reads well. `POST /chat` also gets the id of that recipe. When the id is a recipe shown in this chat since the latest `new`, the code knows the pick: it is a `confirm` of that recipe, and no model reads the message. The rules of this meal and the session language stay the same. The rest of the turn is the same as a written pick: the full recipe, its estimate, and its translation. When the id was not shown, the message is read as usual.
+
+A click has one right answer, so ordinary code does it (spec 009). In my test, a click showed the full recipe in 1.3 seconds, and a written pick took about 17 seconds, because the read call reasons first.
+
+### 2026-12-03 — an old chat shows its picks and compares again
+
+Before this change, an old chat showed only the reply text and the cards. A pick said "the recipe is shown below", but nothing was below it. Now the reply row keeps the id of the picked recipe and the ids of the compared recipes, in two new columns from `V5_1__add_reply_recipe_and_compared.sql`. When the chat opens again, the API rebuilds them from what is already saved: the recipe text from `get_recipes`, the estimate from `recipe_estimates`, and the translation from `recipe_translations`, in the chat language. No model runs. A recipe with no saved translation shows in English.
+
+### 2026-12-03 — a chat that no longer exists
+
+When a chat was deleted, for example by a database restore, a message sent from its open tab failed with "Session not found". Now the screen starts a new chat with that message, and a short note says why. Opening a deleted chat goes to a new chat with the same kind of note.
+
 ## Not in this step
 
 - No memory groups on Insights yet.
@@ -58,5 +76,5 @@ Built on 2026-12-03.
   - On a narrow screen, Insights starts closed, because it covers the chat, and it has a close button.
   - "Last reply" lists each step with its time, and the models once below, because the long model names did not fit next to each step.
   - The headline is the chat title, not a short summary such as "Cena italiana, baja en carbohidratos.", because the app has no step that writes a summary.
-- A gap: when I open an old chat, the comparison and the full recipe do not come back. Only the reply text and the cards do, because the messages table does not keep them.
+- A gap I closed later: when I opened an old chat, the comparison and the full recipe did not come back. See "Changes".
 - 164 Python tests pass, 2 of them new: the model and the cost on each step, and `GET /sessions/{id}`. 13 screen tests pass in `react/` with `npm test`: the word list, the card with and without an estimate, the full recipe with and without the split, notes, and an estimate, the comparison, and the whole app with a fake API: a starter prompt, a quick reply, a compare turn, a confirm turn, and an error.

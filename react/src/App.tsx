@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Card, type Message, type SessionInfo, type SessionItem } from "./api";
+import { api, ApiError, type Card, type Message, type SessionInfo, type SessionItem } from "./api";
 import { Conversation, type ChatItem } from "./components/Conversation";
 import { Check, Globe, Plus } from "./components/icons";
 import { Insights, type LastReply } from "./components/Insights";
 import { Sidebar } from "./components/Sidebar";
 import { TraceScreen } from "./components/TraceScreen";
-import { LANGUAGE_NAMES } from "./words";
+import { LANGUAGE_NAMES, words } from "./words";
 
 // The screens: #/ is a new chat, #/s/<id> is a chat, #/s/<id>/trace is its trace.
 type Route = { screen: "chat"; id: string | null } | { screen: "trace"; id: string };
@@ -16,9 +16,12 @@ export function parseRoute(hash: string): Route {
   return match[2] ? { screen: "trace", id: match[1] } : { screen: "chat", id: match[1] };
 }
 
-/** An old chat comes back with its cards, from the shown recipes table (spec 006). */
-function toItems(messages: Message[]): ChatItem[] {
-  return messages.map((m) => ({ key: `m${m.id}`, role: m.role, content: m.content, kind: m.kind, cards: m.cards }));
+/** An old chat comes back with its cards (spec 006), and with its picks and compares (spec 011, Changes). */
+export function toItems(messages: Message[]): ChatItem[] {
+  return messages.map((m) => ({
+    key: `m${m.id}`, role: m.role, content: m.content, kind: m.kind, cards: m.cards,
+    recipe: m.recipe ?? null, compared: m.compared ?? undefined,
+  }));
 }
 
 export default function App() {
@@ -31,6 +34,8 @@ export default function App() {
   const [lastReply, setLastReply] = useState<LastReply | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A short note that is not an error, such as "that chat no longer exists".
+  const [notice, setNotice] = useState<string | null>(null);
   // A chat this screen just created has nothing to load: its first message is on its way.
   const created = useRef<string | null>(null);
 
@@ -68,12 +73,22 @@ export default function App() {
         setMessages(found);
         setItems(toItems(found));
       })
-      .catch((e: Error) => !cancelled && setError(`This chat could not be opened: ${e.message}`));
+      .catch((e: Error) => {
+        if (cancelled) return;
+        if (e instanceof ApiError && e.status === 404) {
+          // The chat was deleted, for example by a database restore. Start fresh instead of a dead end.
+          setNotice("That chat no longer exists, so you are in a new chat.");
+          window.location.hash = "#/";
+          return;
+        }
+        setError(`This chat could not be opened: ${e.message}`);
+      });
     return () => { cancelled = true; };
   }, [route.id]);
 
   async function newSession() {
     // Spec 011: the button calls POST /sessions and keeps the id. The list shows it only after a message.
+    setNotice(null);
     try {
       const { id } = await api.newSession();
       window.location.hash = `#/s/${id}`;
@@ -82,8 +97,14 @@ export default function App() {
     }
   }
 
-  async function send(text: string) {
+  /** A click on a card adds a normal message, such as "I'll take Vegetarian Fusilli", and sends the recipe id. */
+  function pick(card: Card) {
+    send(words(info?.language).pick.replace("{title}", card.title), card.id);
+  }
+
+  async function send(text: string, recipeId?: number) {
     setError(null);
+    setNotice(null);
     setQuickReplies([]);
     const key = `${Date.now()}`;
     setItems((prev) => [...prev, { key: `u${key}`, role: "user", content: text }]);
@@ -95,7 +116,22 @@ export default function App() {
         created.current = id;
         window.location.hash = `#/s/${id}`;
       }
-      const reply = await api.chat(id, text);
+      let reply;
+      try {
+        reply = await api.chat(id, text, recipeId);
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+        // The chat no longer exists, so this message starts a new one. A picked card belonged to
+        // the old chat, so the new chat gets only the text.
+        id = (await api.newSession()).id;
+        created.current = id;
+        window.location.hash = `#/s/${id}`;
+        setInfo(null);
+        setMessages([]);
+        setItems([{ key: `u${key}`, role: "user", content: text }]);
+        setNotice("That chat no longer exists, so your message started a new chat.");
+        reply = await api.chat(id, text);
+      }
       setItems((prev) => [...prev, {
         key: `a${key}`, role: "assistant", content: reply.reply, kind: reply.kind,
         cards: reply.cards ?? undefined, compared: reply.compared ?? undefined, recipe: reply.recipe,
@@ -144,7 +180,7 @@ export default function App() {
               </div>
             </header>
             <Conversation items={items} language={language} quickReplies={quickReplies}
-              sending={sending} error={error} onSend={send} />
+              sending={sending} error={error} notice={notice} onSend={send} onPick={pick} />
           </main>
           <Insights sessionId={route.id} language={language} recipes={recipes} lastReply={lastReply} />
         </>

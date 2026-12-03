@@ -64,6 +64,7 @@ class Store:
     async def save_turn(
         self, session_id: UUID, message: str, kind: str, reply: str, cards: list[dict],
         always: dict | None = None, this_meal: dict | None = None, language: str | None = None,
+        recipe_id: int | None = None, compared_ids: list[int] | None = None,
     ) -> int:
         """Save the message, the reply, the recipes it showed, and the rules after this message, all together."""
         async with await self._connect() as conn, conn.transaction():
@@ -88,8 +89,10 @@ class Store:
             reply_id = (
                 await (
                     await conn.execute(
-                        "INSERT INTO messages (session_id, role, content) VALUES (%s, 'assistant', %s) RETURNING id",
-                        (session_id, reply),
+                        # The ids of a pick or a compare, so an old chat can show them again.
+                        "INSERT INTO messages (session_id, role, content, recipe_id, compared_ids) "
+                        "VALUES (%s, 'assistant', %s, %s, %s) RETURNING id",
+                        (session_id, reply, recipe_id, compared_ids),
                     )
                 ).fetchone()
             )[0]
@@ -128,7 +131,8 @@ class Store:
                 return None
             messages = await (
                 await conn.execute(
-                    "SELECT id, role, content, kind, created_at FROM messages WHERE session_id = %s ORDER BY id",
+                    "SELECT id, role, content, kind, created_at, recipe_id, compared_ids "
+                    "FROM messages WHERE session_id = %s ORDER BY id",
                     (session_id,),
                 )
             ).fetchall()
@@ -148,6 +152,7 @@ class Store:
                  "minutes": minutes, "calories": calories, "carbs_g": carbs_g}
             )
         return [
-            {"id": m[0], "role": m[1], "content": m[2], "kind": m[3], "created_at": m[4], "cards": cards.get(m[0], [])}
+            {"id": m[0], "role": m[1], "content": m[2], "kind": m[3], "created_at": m[4], "cards": cards.get(m[0], []),
+             "recipe_id": m[5], "compared_ids": m[6] or []}
             for m in messages
         ]

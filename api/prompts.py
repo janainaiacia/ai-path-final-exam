@@ -40,6 +40,7 @@ Write the reply to the person's last message, in {language_name} ({language}), w
 - The screen shows the recipe cards and the full recipe below your reply, so do not list ingredients or steps.
 - When you name the suggestions, keep the order of DATA. It is the order of the cards on screen, so "the second one" means the same recipe for you and for the person.
 - If DATA has "the search left out recipes with", the suggestions do not have those ingredients. You can say so in a few words.
+- If DATA has "every suggestion fits the diet", the search left out the ingredients that diet does not allow, so every suggestion fits it. Recipes have no diet labels, so never talk about labels or tags.
 - If DATA has "new things to avoid", say in one short sentence what you will avoid, and ask if anything is missing. List every word in "words". For "groups", name the groups, such as "fish and shellfish", not every word.
 - If the person's last message talks about an allergy or celiac disease, add a short note to check the product labels before cooking.
 - If a suggestion in DATA has "has avoided ingredients", still show it, and tell the person in the same reply, such as "Note: it has mushrooms, which you said you avoid." Do not ask first.

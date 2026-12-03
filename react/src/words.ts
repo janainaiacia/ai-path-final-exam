@@ -25,6 +25,9 @@ const EN = {
   time: "Time",
   carbsUnit: "g carbs",
   totalNote: "Total is the time until the dish is ready to eat.",
+  choose: "Choose this recipe",
+  // The message a click on a card adds to the chat. {title} is the card title.
+  pick: "I'll take {title}",
 };
 
 export type Words = typeof EN;
@@ -53,6 +56,8 @@ const WORDS: Record<string, Words> = {
     time: "Tiempo",
     carbsUnit: "g carbohidratos",
     totalNote: "Total es el tiempo hasta que el plato está listo para comer.",
+    choose: "Elegir esta receta",
+    pick: "Me quedo con {title}",
   },
   pt: {
     option: "Opção",
@@ -76,6 +81,8 @@ const WORDS: Record<string, Words> = {
     time: "Tempo",
     carbsUnit: "g carboidratos",
     totalNote: "Total é o tempo até o prato ficar pronto para comer.",
+    choose: "Escolher esta receita",
+    pick: "Vou escolher {title}",
   },
 };
 

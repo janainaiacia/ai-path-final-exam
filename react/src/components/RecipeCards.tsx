@@ -9,13 +9,21 @@ const BANDS = [
   { band: "band-indigo", Icon: Pan, stroke: "var(--indigo)" },
 ];
 
+interface CardProps {
+  card: Card;
+  language: string | null;
+  /** A click on the card picks this recipe. Without it, the card cannot be clicked. */
+  onPick?: (card: Card) => void;
+  disabled?: boolean;
+}
+
 /** Spec 011: a short card. The title in the person's language and the short estimate. No ingredients, no steps. */
-export function RecipeCard({ card, language }: { card: Card; language: string | null }) {
+export function RecipeCard({ card, language, onPick, disabled }: CardProps) {
   const w = words(language);
   const { band, Icon, stroke } = BANDS[(card.position - 1) % BANDS.length];
   const hasEstimate = card.minutes !== null;
   return (
-    <article className="card">
+    <article className={`card${onPick ? " pickable" : ""}`}>
       <div className={`card-band ${band}`}>
         <span className="eyebrow">{w.option} {card.position}</span>
         <Icon color={stroke} />
@@ -34,15 +42,21 @@ export function RecipeCard({ card, language }: { card: Card; language: string | 
         ) : (
           <span className="small muted">{w.notAvailable}</span>
         )}
+        {onPick && (
+          // The button covers the whole card, so a click anywhere on it picks the recipe.
+          <button type="button" className="card-pick" disabled={disabled} onClick={() => onPick(card)}>
+            {w.choose}
+          </button>
+        )}
       </div>
     </article>
   );
 }
 
-export function RecipeCards({ cards, language }: { cards: Card[]; language: string | null }) {
+export function RecipeCards({ cards, language, onPick, disabled }: Omit<CardProps, "card"> & { cards: Card[] }) {
   return (
     <div className="card-grid">
-      {cards.map((card) => <RecipeCard key={card.id} card={card} language={language} />)}
+      {cards.map((card) => <RecipeCard key={card.id} card={card} language={language} onPick={onPick} disabled={disabled} />)}
     </div>
   );
 }

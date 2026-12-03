@@ -111,3 +111,18 @@ def test_the_reply_gets_the_new_avoids():
     result, model, _ = run(label, "I'm allergic to shrimp")
     assert result["new_avoids"] == {"words": ["shrimp", "prawn", "scampi"]}
     assert '"new things to avoid"' in model.calls[1]["messages"][0]["content"]
+
+
+def test_the_reply_gets_the_diet_apart_from_the_avoided_foods():
+    from fakes import FakeModel, FakeTools, graph_for
+    import anyio
+    import json
+
+    label = {"kind": "new", "search_words": "dinner", "always": {"diet": "vegetarian", "avoid": ["peanuts"]}}
+    model = FakeModel(label)
+    turn = {"session_id": "s", "message": "I'm vegetarian and allergic to peanuts", "history": [], "shown": [],
+            "latest_list": [], "always": {}, "this_meal": {}, "steps": []}
+    anyio.run(graph_for(model, FakeTools()).ainvoke, turn)
+    data = json.loads(model.calls[-1]["messages"][0]["content"].split("DATA:\n", 1)[1])
+    assert data["the search left out recipes with"] == ["peanuts"]
+    assert data["every suggestion fits the diet"] == ["vegetarian"]

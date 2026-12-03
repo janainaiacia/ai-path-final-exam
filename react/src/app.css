@@ -114,6 +114,7 @@ a:hover { color: var(--indigo-dark); }
 }
 .bot-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .bot-text { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--chip); color: var(--muted); }
 .error { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--red-light); color: var(--red); }
 
 .intro { margin: auto; width: 100%; max-width: 460px; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px 0; text-align: center; }
@@ -145,7 +146,16 @@ a:hover { color: var(--indigo-dark); }
 
 /* Cards */
 .card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
-.card { border: 1px solid var(--border); border-radius: 14px; background: var(--surface); overflow: hidden; display: flex; flex-direction: column; }
+.card { position: relative; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); overflow: hidden; display: flex; flex-direction: column; }
+.card.pickable { transition: border-color 0.15s, box-shadow 0.15s; }
+.card.pickable:hover { border-color: var(--indigo-line); box-shadow: var(--shadow-panel); }
+.card-pick {
+  margin-top: 4px; align-self: flex-start; min-height: 40px; padding: 0 14px; border-radius: 10px;
+  border: 1px solid var(--indigo-line); background: var(--surface); color: var(--indigo-dark); font-weight: 500;
+}
+/* The button's click area covers the whole card. */
+.card-pick::after { content: ""; position: absolute; inset: 0; border-radius: 14px; }
+.card.pickable:hover .card-pick { background: var(--indigo); border-color: var(--indigo); color: var(--surface); }
 .card-band { height: 76px; padding: 12px 14px; display: flex; align-items: flex-start; justify-content: space-between; }
 .band-orange { background: var(--orange-light); color: var(--orange); }
 .band-green { background: var(--green-light); color: var(--green); }

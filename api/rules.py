@@ -132,10 +132,16 @@ def avoid_list(always: dict, this_meal: dict) -> list[str]:
 
 
 def said_avoids(always: dict, this_meal: dict) -> list[str]:
-    """What the person said, not every word: "peanuts", "seafood", "vegetarian diet"."""
+    """The foods the person said to avoid, not every word: "peanuts", "seafood"."""
     always, meal = clean_always(always), clean_this_meal(this_meal)
-    diets = [f"{d} diet" for d in (always["diet"], meal["diet"]) if d]
-    return words(always["avoid"] + meal["avoid"] + diets)
+    return words(always["avoid"] + meal["avoid"])
+
+
+def said_diets(always: dict, this_meal: dict) -> list[str]:
+    """The diets the person follows, such as "vegetarian". Kept apart from the foods, so the reply
+    does not read a diet as an ingredient, or as a tag on the recipe."""
+    always, meal = clean_always(always), clean_this_meal(this_meal)
+    return words([d for d in (always["diet"], meal["diet"]) if d])
 
 
 def new_avoids(before_always: dict, before_meal: dict, after_always: dict, after_meal: dict) -> dict:
