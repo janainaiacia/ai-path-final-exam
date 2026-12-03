@@ -1,0 +1,454 @@
+"""Spec 006: the orchestrator, a LangGraph graph. One run is one turn.
+
+read the message --kind--> search (new, refine) --good enough--> estimate --> reply
+                                                --not enough--> recipe agent --> estimate
+                           compare               ------------------------------> reply
+                           open recipe (confirm) ------------------------------>
+                           (other) ---------------------------------------------->
+
+Spec 009 added the recipe agent and the estimates. The first search is ordinary code. The
+agent runs only when the first search was not good enough.
+"""
+
+import json
+import operator
+import time
+from typing import Annotated, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+import agent
+import language as lang
+import prompts
+import rules
+import translate
+from estimates import Estimator
+from llm import ChatModel
+from recipe_tools import RecipeTools
+from steps import step as _step
+from translate import TranslationTable
+
+KINDS = ("new", "refine", "compare", "confirm", "other")
+DEFAULT_COUNT = 3
+MAX_COUNT = 20
+
+
+class Turn(TypedDict, total=False):
+    """The state of one turn. It is built new for each message, from Postgres."""
+
+    session_id: str
+    message: str
+    # The recipe id of a card the person clicked (spec 011). Then the code knows the pick, and no model reads the message.
+    picked_id: int | None
+    # The messages since the latest "new", before this message: {"role", "content"}.
+    history: list[dict]
+    # Every recipe shown since the latest "new": {"recipe_id", "title", "position", "message_id"}.
+    shown: list[dict]
+    # The latest list on screen, in order. "The second one" is position 2 here.
+    latest_list: list[dict]
+    # The rules so far. "read the message" replaces them with the rules after this message.
+    always: dict
+    this_meal: dict
+    # The session language (spec 010). Loaded from the session, and decided again after reading the message.
+    language: str
+    # Filled by "read the message": the language of the last message, and the one the person asked for.
+    read_language: str
+    asked_language: str
+    kind: str
+    search_words: str
+    # The English name of a dish the person named, or "". Only then does the search look up titles.
+    dish_name: str
+    refers_to: list[int]
+    count: int | None
+    # The time or nutrition rules that this message added. They win when a rule is relaxed.
+    newest_rules: list[str]
+    # Filled by the search: every recipe it found, the limits as numbers, and whether the
+    # results were good enough to skip the agent, or why not.
+    candidates: list[dict]
+    limits: dict
+    good_enough: bool
+    reasons: list[str]
+    # Filled by the recipe agent.
+    relaxed: list[str]
+    agent_searches: list[str]
+    # Filled by the work for that kind. Each card has its estimate, or None.
+    cards: list[dict]
+    compared: list[dict]
+    recipe: dict | None
+    # For a confirm that picked nothing: the recipes to ask about.
+    options: list[str]
+    # The avoids that this message added, for the reply to show (spec 008).
+    new_avoids: dict
+    # Filled by the reply.
+    reply: str
+    quick_replies: list[str]
+    # For a confirm in another language: whether every line was translated, and which ones were missing.
+    translation: dict
+    # Each node adds its steps. They are joined, not replaced.
+    steps: Annotated[list[dict], operator.add]
+
+
+def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, translations: TranslationTable):
+    async def read_message(turn: Turn) -> dict:
+        started = time.perf_counter()
+        shown_ids = {r["recipe_id"] for r in turn["shown"]}
+        if turn.get("picked_id") in shown_ids:
+            return _picked(turn, started)
+        answer = await model.complete(
+            prompts.read_message(
+                turn["history"], turn["message"], turn["shown"], turn.get("always", {}), turn.get("this_meal", {})
+            ),
+            temperature=0,
+            json=True,
+        )
+        data = _json(answer.text)
+        kind = data.get("kind") if data.get("kind") in KINDS else "other"
+        # The model suggests, and the code decides: only ids that this chat really showed.
+        refers_to = [i for i in _ints(data.get("refers_to")) if i in shown_ids]
+        count = data.get("count")
+        count = max(1, min(count, MAX_COUNT)) if isinstance(count, int) and not isinstance(count, bool) else None
+        search_words = data.get("search_words") if isinstance(data.get("search_words"), str) else ""
+        read_language = lang.code(data.get("language"))
+        asked_language = lang.code(data.get("asked_language"))
+        dish_name = data.get("dish_name") if isinstance(data.get("dish_name"), str) else ""
+        latest_ids = [r["recipe_id"] for r in turn["latest_list"]]
+        always = rules.merge_always(turn.get("always", {}), data.get("always"))
+        this_meal = rules.next_this_meal(kind, turn.get("this_meal", {}), data.get("this_meal"), refers_to, latest_ids)
+        return {
+            "language": lang.next_language(turn.get("language"), read_language, asked_language, turn["message"]),
+            "read_language": read_language,
+            "asked_language": asked_language,
+            "kind": kind,
+            "search_words": search_words.strip(),
+            "dish_name": dish_name.strip(),
+            "refers_to": refers_to,
+            "count": count,
+            # The model can add a rule for always, but it cannot remove one.
+            "always": always,
+            "this_meal": this_meal,
+            # A "new" message starts the meal again, so all of its rules are new.
+            "newest_rules": rules.newest_rules({} if kind == "new" else turn.get("this_meal", {}), this_meal),
+            "new_avoids": rules.new_avoids(turn.get("always", {}), turn.get("this_meal", {}), always, this_meal),
+            "steps": [_step("read the message", "model call", started, answer.tokens, answer.model, answer.cost)],
+        }
+
+    async def search(turn: Turn) -> dict:
+        count = turn.get("count") or DEFAULT_COUNT
+        meal, always = turn.get("this_meal", {}), turn.get("always", {})
+        steps = []
+        # "Faster" and "less carbs" must beat recipes already shown, so their estimates are needed first.
+        beat = {}
+        if {"faster", "less_carbs"} & set(meal.get("flags", [])) and meal.get("beat_ids"):
+            beat, beat_steps = await _estimates(meal["beat_ids"])
+            steps += beat_steps
+        limits = rules.limits(meal, beat)
+        has_rule = bool(rules.active(limits))
+
+        started = time.perf_counter()
+        # The title lookup runs only when the person named a dish. Otherwise search words such as
+        # "chicken" could "name" a recipe titled "Chicken", and a named recipe skips the filters.
+        dish_name = turn.get("dish_name", "")
+        # The English words from the read call, with the prefer words at the end: they push the
+        # search toward those recipes, but they do not filter. A dish name gets no prefer words,
+        # because the title lookup needs the name alone.
+        words = turn.get("search_words") or turn["message"]
+        query = dish_name or " ".join([words, *rules.prefer_words(always, meal)])
+        # A refine leaves out every recipe already shown since the latest "new", so the next ones come back.
+        leave_out = [] if turn["kind"] == "new" else [r["recipe_id"] for r in turn["shown"]]
+        found = await tools.search(
+            query, agent.search_size(count, limits) if has_rule else count, leave_out,
+            must_have=meal.get("must_have", []),
+            avoid=rules.avoid_list(always, meal),
+            title_lookup=bool(dish_name),
+        )
+        steps.append(_step("search recipes", "MCP tool", started))
+        candidates = [agent.candidate(r) for r in found]
+        if has_rule:
+            # With a time or nutrition rule, the code estimates right away, so it can check the rule.
+            estimates, estimate_steps = await _estimates([c["id"] for c in candidates])
+            steps += estimate_steps
+            for c in candidates:
+                c["estimate"] = estimates.get(c["id"])
+
+        passing = [c for c in candidates if rules.passes(c["estimate"], limits)]
+        reasons = []
+        if len(candidates) < count:
+            reasons.append(f"only {len(candidates)} recipes were found, and {count} are needed")
+        elif len(passing) < count:
+            reasons.append(f"only {len(passing)} recipes meet the rules, and {count} are needed")
+        if not any(c["close"] for c in candidates):
+            reasons.append("no recipe is close to the search words")
+        return {
+            "candidates": candidates,
+            "limits": limits,
+            "good_enough": not reasons,
+            "reasons": reasons,
+            "cards": _cards(passing[:count]) if not reasons else [],
+            "relaxed": [],
+            "steps": steps,
+        }
+
+    async def recipe_agent(turn: Turn) -> dict:
+        meal, always = turn.get("this_meal", {}), turn.get("always", {})
+        request = agent.Request(
+            search_words=turn.get("search_words") or turn["message"],
+            dish_name=turn.get("dish_name", ""),
+            must_have=meal.get("must_have", []),
+            prefer=rules.prefer_words(always, meal),
+            # The same avoid list as the first search, joined again by the code.
+            avoid=rules.avoid_list(always, meal),
+            leave_out=[] if turn["kind"] == "new" else [r["recipe_id"] for r in turn["shown"]],
+            count=turn.get("count") or DEFAULT_COUNT,
+            limits=turn["limits"],
+            newest=turn.get("newest_rules", []),
+            reasons=turn["reasons"],
+            candidates=turn["candidates"],
+        )
+        result = await agent.run(model, tools, estimator, request)
+        return {
+            "cards": _cards(result.chosen),
+            "relaxed": result.relaxed,
+            "agent_searches": result.searches,
+            "steps": result.steps,
+        }
+
+    async def estimate(turn: Turn) -> dict:
+        """Every card gets its estimate. A model call only for the recipes that have no row yet."""
+        missing = [c["id"] for c in turn.get("cards", []) if not c.get("estimate")]
+        if not missing:
+            return {"steps": []}
+        estimates, steps = await _estimates(missing)
+        cards = [{**c, "estimate": c.get("estimate") or estimates.get(c["id"])} for c in turn["cards"]]
+        return {"cards": cards, "steps": steps}
+
+    async def _estimates(ids: list[int], recipes: list[dict] | None = None) -> tuple[dict, list[dict]]:
+        started = time.perf_counter()
+        estimated = await estimator.estimate(ids, recipes)
+        steps = ([_step("estimate recipes", "API tool", started, estimated.tokens, estimated.model, estimated.cost)]
+                 if estimated.model_calls else [])
+        return estimated.estimates, steps
+
+    async def compare(turn: Turn) -> dict:
+        started = time.perf_counter()
+        # The recipes the person means, or the whole latest list. Only data the chat already saved.
+        wanted = turn["refers_to"] or [r["recipe_id"] for r in turn["latest_list"]]
+        titles = {r["recipe_id"]: r["title"] for r in turn["shown"]}
+        # Only the saved estimates. A compare turn calls no tool and no model (spec 006).
+        estimates = await estimator.saved(wanted)
+        compared = [{"id": i, "title": titles[i], "estimate": estimates.get(i)} for i in wanted if i in titles]
+        return {"compared": compared, "steps": [_step("compare", "function", started)]}
+
+    async def open_recipe(turn: Turn) -> dict:
+        started = time.perf_counter()
+        if len(turn["refers_to"]) != 1:
+            # No recipe, or more than one ("I like both"): nothing is picked, and the reply asks which one.
+            titles = {r["recipe_id"]: r["title"] for r in turn["shown"]}
+            asked = turn["refers_to"] or [r["recipe_id"] for r in turn["latest_list"]]
+            options = [titles[i] for i in asked if i in titles]
+            return {"recipe": None, "options": options, "steps": [_step("open the recipe", "function", started)]}
+        found = await tools.get(turn["refers_to"])
+        steps = [_step("get recipes", "MCP tool", started)]
+        if not found:
+            return {"recipe": None, "steps": steps}
+        # The full recipe comes with its whole estimate. If it has none yet, the code asks for one first.
+        estimates, estimate_steps = await _estimates([found[0]["id"]], found)
+        recipe = {**found[0], "estimate": estimates.get(found[0]["id"])}
+        return {"recipe": recipe, "steps": steps + estimate_steps}
+
+    async def reply(turn: Turn) -> dict:
+        started = time.perf_counter()
+        kind = turn["kind"]
+        language = turn.get("language") or lang.DEFAULT
+        # A "new" message starts a new topic, so the earlier messages are not sent.
+        history = [] if kind == "new" else turn["history"]
+        data = {
+            "new": lambda: _search_data(turn),
+            "refine": lambda: _search_data(turn),
+            "compare": lambda: {"recipes": [
+                {"position on screen": _position(turn, c["id"]), **_with_estimate(c["title"], c.get("estimate"), full=True)}
+                for c in turn.get("compared", [])
+            ]},
+            "confirm": lambda: {
+                "chosen recipe": turn["recipe"]["title"] if turn.get("recipe") else None,
+                "options": turn.get("options", []),
+            },
+            "other": lambda: {},
+        }[kind]()
+        if turn.get("new_avoids"):
+            data["new things to avoid"] = turn["new_avoids"]
+
+        # What the reply call writes besides the message (spec 010). English recipes are not translated.
+        fields = ["message", "quick_replies"]
+        cards = turn.get("cards", [])
+        if kind in ("new", "refine") and cards and language != "en":
+            fields.append("titles")
+        recipe = turn.get("recipe")
+        saved = None
+        if kind == "confirm" and recipe and language != "en":
+            saved = await translations.read(recipe["id"], language)
+            if saved is None:
+                data["recipe to translate"] = {"title": recipe["title"], **translate.numbered(recipe)}
+                fields.append("recipe")
+
+        answer = await model.complete(prompts.reply(kind, history, turn["message"], data, language, fields),
+                                      temperature=0.5, json=True)
+        raw = _json(answer.text)
+        message = raw.get("message") if isinstance(raw.get("message"), str) else answer.text.strip()
+        out = {
+            "reply": message.strip(),
+            "quick_replies": [q.strip() for q in raw.get("quick_replies", []) if isinstance(q, str) and q.strip()][:3]
+            if isinstance(raw.get("quick_replies"), list) else [],
+            "steps": [_step("write the reply", "model call", started, answer.tokens, answer.model, answer.cost)],
+        }
+        if "titles" in fields:
+            # The translated title is the title the card shows and the one saved as shown (spec 010).
+            titles = raw.get("titles") if isinstance(raw.get("titles"), dict) else {}
+            out["cards"] = [{**c, "title": _title(titles.get(str(c["id"])), c["title"])} for c in cards]
+        if recipe:
+            out["recipe"] = {**recipe, "language": "en"}
+            if saved is not None:
+                out["recipe"] = {**recipe, **saved, "language": language}
+                out["translation"] = {"complete": True, "missing": [], "reused": True}
+            elif "recipe" in fields:
+                started = time.perf_counter()
+                done = await translate.complete_translation(model, recipe, language, raw.get("recipe"), answer.model)
+                if done.retried:
+                    out["steps"].append(_step("translate the missing lines", "model call", started, done.tokens, done.model, done.cost))
+                if done.complete:
+                    await translations.save(recipe["id"], language, done.recipe, answer.model)
+                out["recipe"] = {**recipe, **done.recipe, "language": language}
+                out["translation"] = {"complete": done.complete, "missing": done.missing, "reused": False}
+        return out
+
+    graph = StateGraph(Turn)
+    graph.add_node("read the message", read_message)
+    graph.add_node("search", search)
+    graph.add_node("recipe agent", recipe_agent)
+    graph.add_node("estimate", estimate)
+    graph.add_node("compare", compare)
+    graph.add_node("open the recipe", open_recipe)
+    graph.add_node("reply", reply)
+    graph.add_edge(START, "read the message")
+    graph.add_conditional_edges(
+        "read the message",
+        lambda turn: turn["kind"],
+        {"new": "search", "refine": "search", "compare": "compare", "confirm": "open the recipe", "other": "reply"},
+    )
+    graph.add_conditional_edges(
+        "search", lambda turn: "estimate" if turn["good_enough"] else "recipe agent",
+        {"estimate": "estimate", "recipe agent": "recipe agent"},
+    )
+    graph.add_edge("recipe agent", "estimate")
+    for node in ("estimate", "compare", "open the recipe"):
+        graph.add_edge(node, "reply")
+    graph.add_edge("reply", END)
+    return graph.compile()
+
+
+def _picked(turn: Turn, started: float) -> dict:
+    """A click on a card is a pick with one right answer: a confirm of that recipe. No model reads it.
+
+    The rules stay as they are, and the session language does not change.
+    """
+    language = lang.next_language(turn.get("language"), "", "", turn["message"])
+    return {
+        "language": language,
+        "read_language": "",
+        "asked_language": "",
+        "kind": "confirm",
+        "search_words": "",
+        "dish_name": "",
+        "refers_to": [turn["picked_id"]],
+        "count": None,
+        "always": rules.merge_always(turn.get("always", {}), {}),
+        "this_meal": rules.clean_this_meal(turn.get("this_meal", {})),
+        "newest_rules": [],
+        "new_avoids": {},
+        "steps": [_step("pick from a card", "function", started)],
+    }
+
+
+def _cards(chosen: list[dict]) -> list[dict]:
+    return [
+        {"position": i, "id": c["id"], "title": c["title"], "avoided": c.get("avoided", []),
+         "close": c.get("close", True), "estimate": c.get("estimate")}
+        for i, c in enumerate(chosen, 1)
+    ]
+
+
+def _search_data(turn: Turn) -> dict:
+    data = {"suggestions": _suggestions(turn)}
+    # What the person said ("peanuts", "seafood"), not the long list of every word.
+    avoided = rules.said_avoids(turn.get("always", {}), turn.get("this_meal", {}))
+    if avoided:
+        # The search already left these out, so the reply can say it without asking the person to check.
+        data["the search left out recipes with"] = avoided
+    diets = rules.said_diets(turn.get("always", {}), turn.get("this_meal", {}))
+    if diets:
+        data["every suggestion fits the diet"] = diets
+    limits = rules.active(turn.get("limits", {}))
+    if limits:
+        data["rules"] = [RULE_TEXT[rule].format(value) for rule, value in limits.items()]
+    if turn.get("relaxed"):
+        data["relaxed rules"] = [RULE_TEXT[rule].format(limits[rule]) for rule in turn["relaxed"]]
+    cards = turn.get("cards", [])
+    if cards and not any(c.get("close") for c in cards):
+        data["not in the collection"] = True
+    return data
+
+
+def _title(translated, english: str) -> str:
+    return translated.strip() if isinstance(translated, str) and translated.strip() else english
+
+
+def _position(turn: Turn, recipe_id: int) -> int | None:
+    """The position of a recipe in the latest list, the list the person sees last."""
+    return next((r["position"] for r in turn["latest_list"] if r["recipe_id"] == recipe_id), None)
+
+
+RULE_TEXT = {"time": "at most {} minutes in total", "carbs": "at most {} g of carbs in one serving"}
+
+
+def _suggestions(turn: Turn) -> list:
+    """The cards for the reply, with their estimates. A named recipe with an avoided ingredient says which one (spec 004)."""
+    out = []
+    for card in turn.get("cards", []):
+        item = {"id": card["id"], **_with_estimate(card["title"], card.get("estimate"))}
+        if card.get("avoided"):
+            item["has avoided ingredients"] = card["avoided"]
+        out.append(item)
+    return out
+
+
+def _with_estimate(title: str, estimate: dict | None, full: bool = False) -> dict:
+    """Only saved numbers go to the reply, so it never makes one up."""
+    if not estimate:
+        return {"title": title, "estimate": "not available"}
+    numbers = {"total minutes": estimate["total_minutes"], "carbs g per serving": estimate["carbs_g"],
+               "calories per serving": estimate["calories"]}
+    if full:
+        numbers |= {"protein g per serving": estimate["protein_g"], "fat g per serving": estimate["fat_g"],
+                    "servings": estimate["servings"]}
+        if estimate.get("prep_minutes") is not None:
+            numbers |= {"prep minutes": estimate["prep_minutes"], "cook minutes": estimate["cook_minutes"]}
+        else:
+            numbers["prep and cook minutes"] = "not split, only the total"
+    return {"title": title, "estimate": numbers}
+
+
+def _json(text: str) -> dict:
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _ints(values) -> list[int]:
+    out = []
+    for value in values if isinstance(values, list) else []:
+        try:
+            out.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    return out

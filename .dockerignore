@@ -1,0 +1,11 @@
+# The Docker build context is the whole project, so the services can share common/.
+# Keep big and private files out of it.
+.git
+.venv
+**/__pycache__
+**/.pytest_cache
+backups
+.env
+specs
+docs
+**/tests

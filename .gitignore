@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Database backups (scripts/backup-db.sh). Too big for Git.
+backups/
+
+# React (spec 011)
+node_modules/

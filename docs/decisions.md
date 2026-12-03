@@ -1,0 +1,400 @@
+# Decisions
+
+This file keeps the decisions I made while building TastyAI, in one place. Each spec has its own "Decisions" section with the details. This file is the short list, so I can see them all together and use them in the architecture document.
+
+I add a decision when I build the step where I made it. When a decision changes, I do not delete it. I mark it as replaced and add the new one.
+
+Each decision says:
+
+- **Decision:** what I chose.
+- **Why:** the reason.
+- **Not chosen:** the other option I thought about, and why I did not take it.
+- **Spec:** where the details are.
+
+## Step 001 — Docker, Postgres, and Flyway
+
+### Postgres with pgvector, not a separate vector database
+
+- **Decision:** one Postgres database with the pgvector extension keeps the recipes and their embeddings.
+- **Why:** it does the same search by meaning, and the recipe data and the vectors stay in the same database, so there is one service to run and one place to query.
+- **Not chosen:** Qdrant, which the exam suggests. It would be a second database to start, fill, and keep in sync with Postgres.
+- **Spec:** 001
+
+### Flyway for the tables
+
+- **Decision:** Flyway runs in its own container and applies the SQL files in `db/migration`. Each change is a new file. I never edit a file that already ran.
+- **Why:** the app is in Python, and I do not want a second language just to create tables. Flyway remembers which files it applied, so a restart does not run them again.
+- **Not chosen:** creating the tables from the Python code. Then the loader and the API would both need to know the schema.
+- **Spec:** 001
+
+### Lists are `text[]`, not one long string
+
+- **Decision:** ingredients, steps, notes, and ingredient names use the Postgres type `text[]`.
+- **Why:** each item stays separate and in order, so the screen can number the steps without splitting text again.
+- **Not chosen:** one long text column, like the raw dataset.
+- **Spec:** 001
+
+### Every recipe must have an embedding
+
+- **Decision:** the `embedding` column is `NOT NULL`.
+- **Why:** a recipe without an embedding can never be found by the search, so it should not be in the table.
+- **Not chosen:** inserting the recipes first and adding the embeddings later. That needs a second pass over the table.
+- **Spec:** 001
+
+### Port 5433 on my machine
+
+- **Decision:** the port on my machine is set in `.env`, with 5433 as the default. Inside Docker, the services still use 5432.
+- **Why:** another Postgres already used 5432. On my machine, Homebrew Postgres also uses 5433, so my own `.env` uses 5434.
+- **Not chosen:** stopping my other databases.
+- **Spec:** 001
+
+## Step 002 — Clean recipes
+
+### Keep a recipe only when someone can cook from it
+
+- **Decision:** a recipe needs a real title, at least one ingredient, and steps with at least one cooking word, such as mix, bake, or stir. The words are a fixed list in the code.
+- **Why:** it is simple, gives the same answer every time, and needs no AI model. "Double recipe for more chicken." has no cooking word, so that row is dropped.
+- **Not chosen:** asking an AI model if each row is a recipe. It costs money, it is slow for millions of rows, and the answer can change.
+- **Spec:** 002
+
+### Steps and notes are kept apart
+
+- **Decision:** the directions become two lists, steps and notes. A note starts with a label ("Note:", "TIP:", "Variation:") or a suggestion ("You can…", "Can also…"). A recipe with only notes is dropped. Notes are saved in their own column, from `V1_1__add_recipe_notes.sql`.
+- **Why:** a step says how to cook. A note is a suggestion. They should not be shown as numbered steps, but the notes are still useful.
+- **Not chosen:** using the cooking words line by line. Many real steps have no cooking word, such as "Let stand until firm, about 30 minutes."
+- **Spec:** 002
+
+### Time and nutrition stay inside the steps
+
+- **Decision:** the cleaner does not pull "30 minutes" or calories into separate columns.
+- **Why:** most recipes in this dataset do not say their time or nutrition. Taking a phrase out of the steps would often be a guess.
+- **Spec:** 002
+
+## Step 003 — Load and embed the recipes
+
+### About 200K recipes, one row in every 8
+
+- **Decision:** the loader keeps one row in every 8, by id, until it has about 200K recipes, with one recipe per title.
+- **Why:** the dataset is grouped by website, so taking every 8th row gives recipes from all parts of it. Embedding all 2.2 million recipes would cost $8 or more of the $20 budget.
+- **Not chosen:** the first 200K rows, which come from only a few websites. Or 50K recipes, which would miss unusual dishes.
+- **Spec:** 003
+
+### The loader runs on every start, and only works when recipes are missing
+
+- **Decision:** it skips the ids already stored. When it reaches the end of the dataset, it writes one row in `load_state`, so the next start does not read the dataset again.
+- **Why:** a person testing the project only runs `docker compose up`. A load that stops halfway continues on the next start, without paying for the same embeddings twice.
+- **Spec:** 003
+
+### The embedding model is `openai/text-embedding-3-small`, through OpenRouter
+
+- **Decision:** the embedding text is the title, the ingredients, and the steps, cut at 8,000 characters. The notes are not sent.
+- **Why:** the model is cheap, and the recipes and the search words are both in English. A note such as "Can also use blueberries" would make a strawberry pie look like a blueberry pie.
+- **Spec:** 003
+
+### The loader reads the Parquet copy of the dataset
+
+- **Decision:** the loader reads the Parquet copy that Hugging Face makes automatically, in small groups of rows, without saving the dataset on disk.
+- **Why:** it has the same rows and ids as `RecipeNLG.csv`, but it is about 1 GB instead of 2.3 GB.
+- **Not chosen:** `load_dataset("Mahimas/recipenlg")`, the example on the dataset page. It downloads the whole CSV to the disk first. With `streaming=True` it would work, but it still reads the bigger CSV and needs a bigger library.
+- **Spec:** 003
+
+### The indexes are dropped before new inserts, and built again at the end
+
+- **Decision:** when the loader has new recipes to insert, it first drops the HNSW index and the title index. It builds them again when the load ends.
+- **Why:** inserting into a table that already has the HNSW index is much slower. This happens when a small load ran before, such as my 2,000-recipe trial.
+- **Not chosen:** keeping the indexes during the load.
+- **Spec:** 003
+
+### A backup file of the database
+
+- **Decision:** `scripts/backup-db.sh` saves the whole database in one file in `backups/`, and `scripts/restore-db.sh` puts it back. The `backups/` folder is not in Git.
+- **Why:** the recipes and their embeddings live in a Docker volume. If I delete the volume, loading again costs money and about 30 minutes. With the backup, a restore takes a few minutes and costs nothing.
+- **Not chosen:** committing the backup to Git. The file is too big.
+- **Spec:** 003
+
+## Step 004 — Search by meaning
+
+### Shared code in `common/`
+
+- **Decision:** the title cleaning (`title_key`), the OpenRouter caller, the search, and the ingredient matching live in `common/`, a folder that the loader and the next steps import.
+- **Why:** the title lookup must clean the search words with the same code that the loader used for the stored titles. One copy cannot drift from another. It works like a class library referenced by two .NET projects.
+- **Not chosen:** copying the code into each service.
+- **Spec:** 004
+
+### First a title lookup, then the search by meaning
+
+- **Decision:** when the search words name a stored title, that recipe comes first, and the search by meaning fills the other places.
+- **Why:** with a typo, the search by meaning can miss the dish. "banana bred" scores only 0.27 by meaning against "Banana Bread", and the best result by meaning was "Floral Baby Cakes".
+- **Spec:** 004
+
+### A title is named only when the words match both ways
+
+- **Decision:** the `pg_trgm` score must be at least 0.6, and the search words and the title words must be the same, in any order, allowing typos and plurals.
+- **Why:** a score alone cannot tell a typo from a description. "chiken cacciatore" (0.75) is the dish "Chicken Cacciatore", but "quick italian chicken" (0.76) is not the dish "Italian Chicken".
+- **Not chosen:** one score limit, such as 0.8. It missed the typos and still matched some descriptions.
+- **Spec:** 004
+
+### A named recipe comes back even when the filters would leave it out
+
+- **Decision:** the avoid, must-have, and leave-out filters do not apply to the title lookup. The result says which avoided ingredient the named recipe has.
+- **Why:** when the person names a recipe, they are asking for it. The flag lets the reply warn them instead of hiding the recipe.
+- **Spec:** 004
+
+### Avoid and must-have use word matching, also inside a longer word
+
+- **Decision:** the filters look in the ingredient names and the ingredient lines. A word counts inside a longer word: "nuts" finds "walnuts", and "milk" finds "buttermilk".
+- **Why:** for an avoided food, the safe side is to lose a recipe, not to give the person the food. The cost is that "egg" also finds "eggplant".
+- **Not chosen:** putting "no mushrooms" in the search words. Its meaning is very close to "mushrooms".
+- **Spec:** 004
+
+### "Close enough" is a similarity score of 0.4
+
+- **Decision:** each result says if it is close enough. Results below 0.4 are still returned, marked as not close.
+- **Why:** clear requests score 0.6 to 0.75, vague ones about 0.45 to 0.5, and things that are not food below 0.36. With 0.4, a vague request still gets its recipes.
+- **Spec:** 004
+
+### The tests use their own database
+
+- **Decision:** the tests that need Postgres create a new database at the start of the run, and delete it at the end.
+- **Why:** a test schema inside the real database was not safe enough. A test dropped the real indexes, because Postgres also looks in the real schema when a name is not in the test schema.
+- **Spec:** 004
+
+## Step 005 — Recipe tools (MCP server)
+
+### The MCP server is the only door to the recipes, and it only reads
+
+- **Decision:** two tools, `search_recipes` and `get_recipes`, in their own container. The API never reads the `recipes` table directly.
+- **Why:** one door to the recipe data, with a clear contract, that my agent and any other agent can use. The API owns the app's own data.
+- **Not chosen:** a third tool for compare, and tools that read the estimates. Then the MCP server would depend on the API's tables.
+- **Spec:** 005
+
+### Short search results, with what the search found out
+
+- **Decision:** `search_recipes` returns the id, the title, the ingredient names, the score, if it is close enough, if it was named, and which avoided ingredients a named recipe has. No steps.
+- **Why:** the agent can look at about 10 recipes without reading every full recipe. The flags let the caller say that nothing matches well, or warn about an avoided food.
+- **Spec:** 005
+
+### HTTP, not stdio
+
+- **Decision:** the server runs alone and talks over HTTP at `http://mcp:8000/mcp`.
+- **Why:** the recipe data is a separate service. MCP Inspector connects to the same running container that the API uses, and an HTTP call can carry a trace id.
+- **Not chosen:** stdio, where the API would start the server inside its own container.
+- **Spec:** 005
+
+### MCP SDK version 2
+
+- **Decision:** the official Python SDK, version 2.3.0, with `MCPServer`.
+- **Why:** it is the current version. Its `Client` can also connect to the server in the same process, so the tests go through the real MCP protocol without starting a container.
+- **Spec:** 005
+
+## Step 006 — The chat API and the graph
+
+### A fixed LangGraph graph, where the model chooses the path
+
+- **Decision:** the graph is read the message, then the work for that `kind`, then the reply. The model labels the message, and the code decides what runs.
+- **Why:** my strict rules do not depend on the model, it costs fewer tokens, and Langfuse can draw the graph from each trace.
+- **Not chosen:** a supervisor model with tools that chooses freely on each turn.
+- **Spec:** 006
+
+### The conversation lives in Postgres
+
+- **Decision:** three tables: sessions, messages, and shown recipes. The graph state is built new for each message from them. No LangGraph checkpointer.
+- **Why:** a restart loses nothing, an old chat can be opened again, and the model receives only the messages since the latest `new`.
+- **Spec:** 006
+
+### The chat title is the first message
+
+- **Decision:** the first message of a chat, cut at 60 characters, is its title in the session list.
+- **Why:** free, the same every time, and in the person's language.
+- **Not chosen:** a title written by the model, or the title of the picked recipe. The first costs a model call, and many chats never pick a recipe.
+- **Spec:** 006
+
+### One chat model with a fallback from another company
+
+- **Decision:** `deepseek/deepseek-v4.1-flash`, with `google/gemini-3.1-flash-lite` as the fallback, through OpenRouter's model list. Temperature 0 to decide, 0.5 for the reply.
+- **Why:** cheap, good in Spanish and Portuguese, and a problem at one company does not stop the chat.
+- **Spec:** 006
+
+### The number of recipes comes from the read-the-message call
+
+- **Decision:** the call returns `count`, the number the person asked for, or nothing. The default is 3, and the most is 20.
+- **Why:** the spec returned "that many" when the person names a number, but no field carried it.
+- **Spec:** 006
+
+## Step 007 — Reading the message
+
+### The model reads, the code decides
+
+- **Decision:** one read call returns fixed fields: language, kind, English search words, dish name, recipes the person means, count, rules for always, and rules of this meal. The code checks the ids, keeps the rules for always, takes the full new list on a refine, starts again on a new, and turns word flags into numbers.
+- **Why:** a mistake of the model cannot remove a safety rule or pick a recipe that was never shown.
+- **Spec:** 007
+
+### The search words are in English
+
+- **Decision:** the read call writes the search words, the ingredients, and the dish name in English.
+- **Why:** the recipes are in English. With the Spanish message, the Italian dinner search returned "Low Carb Mexican Lasagna". With "low carb italian dinner", it returned "Low Carb Pizza".
+- **Spec:** 007
+
+### The title lookup runs only when the person named a dish
+
+- **Decision:** the read call returns `dish_name`. The orchestrator turns the title lookup off when it is empty. `search_recipes` got an optional `title_lookup` input, on by default.
+- **Why:** the search words "chicken" named a recipe whose title is only "Chicken". A named recipe skips the filters, so a recipe with mushrooms came first for "something with chicken and no mushrooms".
+- **Not chosen:** applying the filters to a named recipe. The person who really names a dish should still get it, with the warning (step 004).
+- **Spec:** 004, 005, 007
+
+### The rules live on the session
+
+- **Decision:** the session keeps `always` (from `V3_1`) and `this_meal`. Each message loads them and saves the new ones.
+- **Why:** the rules must survive between messages, and the model cannot remove a rule for always.
+- **Spec:** 007
+
+## Step 008 — Diets
+
+### Diets and food families are fixed word lists in code
+
+- **Decision:** `api/diets.py` has the groups (meat, poultry, fish, shellfish, dairy, egg, gluten, nuts, honey) and the diets as lists of groups. A group name used as an avoid word, such as "seafood", becomes the words of its groups.
+- **Why:** the same word always gives the same list, and a word added to a group reaches every diet. "I'm allergic to seafood" would otherwise avoid only the word "seafood", which recipes almost never write.
+- **Not chosen:** a model that writes the words for every diet. It could forget "bacon" one day.
+- **Spec:** 008
+
+### The model writes the other names of one food, once
+
+- **Decision:** for one food, the read call writes its other names, such as shrimp with prawn and scampi. The names are saved with the rule, a saved list wins, and the reply shows the words so the person can fix them.
+- **Why:** no fixed list knows every name of every food, but a list written again on every message could change.
+- **Spec:** 008
+
+### A diet that is not on my list becomes the model's avoid words
+
+- **Decision:** for keto and other diets, the model writes the avoid words, with the specific names that recipes use, and the reply lists them.
+- **Why:** "pasta" does not find "macaroni". The first keto try returned two macaroni recipes.
+- **Spec:** 008
+
+## Step 009 — The search, the recipe agent, and the estimates
+
+### The agent runs only when the first search is not good enough
+
+- **Decision:** the first search is ordinary code. The code checks if the results are good enough: enough recipes for the number to show (3, or the number the person asked for), the closest one close by meaning, and, with a time or nutrition rule, enough recipes that meet it. Only when this fails does the recipe agent run.
+- **Why:** code does what has one right answer, and the agent does what needs judgment. Most messages skip the agent, so they are faster and cheaper.
+- **Not chosen:** the agent on every message. It would make 2 to 4 more model calls for a search that was already fine.
+- **Spec:** 009
+
+### The agent uses real tool calls, and the code checks its answer
+
+- **Decision:** the agent calls `search_recipes`, `get_recipes`, and `estimate_recipes` with the model's tool calls. It ends with `{"keep": [...], "relax": [...]}`. The code adds the avoid list, the must-haves, and the prefer words to every search, and leaves out the recipes already seen. A kept recipe is checked again against every rule that was not relaxed, and an id the agent never saw is dropped. At most 3 searches and 6 model calls. When it stops at a limit, the code takes the best candidates that pass.
+- **Why:** the agent decides, but it can never remove a safety rule or show a recipe that breaks a rule it did not relax.
+- **Not chosen:** a fixed list of actions in JSON. Real tool calls are the normal way an agent uses tools, and the trace shows each one.
+- **Spec:** 009
+
+### Only time and carbs rules can be relaxed
+
+- **Decision:** the agent can relax "time" or "carbs". A relax of anything else is ignored. A relaxed rule that the kept recipes meet anyway is not reported as relaxed.
+- **Why:** the avoids and the diet are about safety (spec 007).
+- **Spec:** 007, 009
+
+### A dish name gets no prefer words
+
+- **Decision:** the prefer words go at the end of the search words, but not when the person named a dish.
+- **Why:** the title lookup checks that the words match both ways. "chicken cacciatore spicy" would no longer find "Chicken Cacciatore".
+- **Spec:** 004, 009
+
+### The estimate is one call for up to 10 recipes, with no reasoning
+
+- **Decision:** `estimate_recipes` reads `recipe_estimates` first and calls the model only for recipes with no row. The call turns off the model's reasoning.
+- **Why:** with reasoning, 10 recipes took 24 to 73 seconds and about 8K output tokens. Without it, about 3 seconds and 600 tokens, with numbers in the same range.
+- **Not chosen:** a smaller batch with reasoning. It would still take many seconds for each card.
+- **Spec:** 009
+
+### A guess the code cannot use gets no row
+
+- **Decision:** a recipe with a missing or impossible number gets no row, and the screen shows no numbers, not zeros. Prep and cook minutes are kept only when they fit inside the total. Otherwise both are empty and only the total is kept.
+- **Why:** a wrong number is worse than no number. A recipe with no estimate never passes a time or nutrition rule.
+- **Spec:** 009
+
+### The reply keeps the order of the cards
+
+- **Decision:** the reply names the suggestions in the order of the cards, and the compare data has each recipe's position on screen.
+- **Why:** in the first real run, the reply listed the recipes in a different order than the cards. Then "the second one" meant one recipe for the person and another one for the model, and the answer about prep time was wrong.
+- **Spec:** 009
+
+
+## Step 010 — Language and translation
+
+### The session language changes only on a clear switch
+
+- **Decision:** the first message sets the session language. It changes when the person asks for a language, or when a message with at least 4 words is in another language by both the model and `lingua-py`, with confidence 0.9 or more. Full sentences score 0.93 to 0.98 in `lingua-py`; "ok", "Lasagna", and "la segunda" never reach the rule.
+- **Why:** short messages are hard to read, and a wrong switch would answer a Spanish person in English.
+- **Not chosen:** the language of every message. "ok" in a Spanish chat would get an English reply.
+- **Spec:** 010
+
+### The reply call answers in JSON and writes the translations
+
+- **Decision:** the reply call returns the message, the quick replies, the translated card titles, and, on a pick, the translated recipe as numbered lines. It is one call, not an extra one. The translated title is the title saved as shown.
+- **Why:** the model writes many languages, so no translation model is needed, and the recipe parts the person sees must be in their language.
+- **Spec:** 010
+
+### A missing line goes to the other model, with the whole recipe
+
+- **Decision:** the code checks every numbered line. A missing line is asked from the other model (Gemini when DeepSeek translated, or the reverse), with the whole English recipe and the lines already translated, with the rule "use the same words for the same ingredients". A line still missing shows the English line. Only a complete translation is saved.
+- **Why:** a missing ingredient is a safety problem. A different model is less likely to make the same mistake, and the context keeps one name for one food.
+- **Not chosen:** translating the whole recipe again, which costs about 10 times more, or showing the whole recipe in English.
+- **Spec:** 010
+
+### One translations table with a language column
+
+- **Decision:** `recipe_translations` has one row per recipe and language, with `title`, `ingredients`, `steps`, and `notes`.
+- **Why:** only picked recipes get a row, a new language is a new row, and only the loader writes the recipes table.
+- **Spec:** 010
+
+
+## Step 011 — The four screens
+
+### The design is the source for the look
+
+- **Decision:** spec 011 links the design, and the colors and fonts live in one theme file, `react/src/theme.css`. The screens use only the names of the colors.
+- **Why:** a hex value in the spec and in each screen would drift from the design.
+- **Spec:** 011
+
+### The browser talks to one address
+
+- **Decision:** the screens call the API under `/api`. In Docker, nginx serves the screens and sends `/api` to the API container. In development, Vite does the same.
+- **Why:** no CORS rules in the API, and the screen never knows where the API runs.
+- **Not chosen:** CORS on the API with a second address in the browser.
+- **Spec:** 011
+
+### The cost on the screen is the real cost
+
+- **Decision:** every model call asks OpenRouter for its cost, and each step of `POST /chat` carries its model and its cost.
+- **Why:** the "Last reply" box shows the cost, and a cost from my own price table could be wrong.
+- **Spec:** 011
+
+### Insights starts closed on a narrow screen
+
+- **Decision:** below 900 px, Insights opens over the chat, so it starts closed and has a close button.
+- **Why:** at phone width it covered the whole chat.
+- **Spec:** 011
+
+### A click on a card picks the recipe without a model
+
+- **Decision:** each card has a "Choose this recipe" button. The click adds a normal message, such as "I'll take Vegetarian Fusilli", and sends the recipe id. When that id was shown in the chat, the code makes it a `confirm` of that recipe and skips the read-the-message call.
+- **Why:** a click has one right answer. It took 1.3 seconds instead of about 17, and the model cannot misread "option 2".
+- **Not chosen:** sending only the text, so the model reads it like a typed message.
+- **Spec:** 011 (Changes, 2026-12-03)
+
+### The reply gets the diet apart from the avoided foods
+
+- **Decision:** the reply data has the avoided foods in one field, and the diet, such as "vegetarian", in another field: "every suggestion fits the diet".
+- **Why:** with "vegetarian diet" in the list of avoided foods, the reply said things like "none of them carry the vegetarian diet tag".
+- **Spec:** 008, 011
+
+### An old chat rebuilds its picks and compares from ids
+
+- **Decision:** the reply row keeps the picked recipe id and the compared ids (`V5_1`). Opening the chat rebuilds the recipe, the estimate, and the translation from their tables, with no model call.
+- **Why:** a pick said "shown below" with nothing below it. Ids are small and never go out of date, and the texts are already saved once.
+- **Not chosen:** saving the whole recipe as JSON on the reply row. It would copy the same text into every chat that picks it.
+- **Spec:** 011 (Changes, 2026-12-03)
+
+### A deleted chat is not a dead end
+
+- **Decision:** when the API answers 404 for a chat, the screen starts a new chat with the message, or opens a new chat, and shows a short note.
+- **Why:** after I cleaned up test chats, a tab that was still open on one of them showed "Session not found" and the message was lost.
+- **Spec:** 011 (Changes, 2026-12-03)

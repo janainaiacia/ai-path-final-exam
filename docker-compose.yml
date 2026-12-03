@@ -1,0 +1,101 @@
+name: tastyai
+
+# The database address for the Python services (loader, MCP server, API).
+# Compose builds it from .env, so nobody types it by hand.
+x-database-url: &database-url postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    # Port on my machine, to open the database with a client. Inside Docker it is still 5432.
+    ports:
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Postgres builds the HNSW index with parallel workers that share memory.
+    # Docker gives only 64 MB by default, and the build stops with "No space left on device".
+    shm_size: 2gb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  flyway:
+    image: flyway/flyway:11
+    command: migrate
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      FLYWAY_USER: ${POSTGRES_USER}
+      FLYWAY_PASSWORD: ${POSTGRES_PASSWORD}
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+    volumes:
+      - ./db/migration:/flyway/sql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Spec 003: stores about 200K clean recipes with their embeddings.
+  # It runs on every start, but only works when recipes are missing, then it stops.
+  loader:
+    build:
+      context: .
+      dockerfile: loader/Dockerfile
+    environment:
+      DATABASE_URL: *database-url
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      RECIPE_LIMIT: ${RECIPE_LIMIT:-200000}
+      SAMPLE_EVERY: ${SAMPLE_EVERY:-8}
+      EMBED_CONCURRENCY: ${EMBED_CONCURRENCY:-6}
+    depends_on:
+      flyway:
+        condition: service_completed_successfully
+
+  # Spec 005: the MCP server with the two recipe tools. It only reads the recipes table.
+  # It starts after the loader has finished, so searches do not run on a half-loaded table.
+  mcp:
+    build:
+      context: .
+      dockerfile: mcp/Dockerfile
+    environment:
+      DATABASE_URL: *database-url
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+    # Port on my machine, for MCP Inspector. Other containers use http://mcp:8000/mcp.
+    ports:
+      - "${MCP_HOST_PORT:-8000}:8000"
+    depends_on:
+      loader:
+        condition: service_completed_successfully
+
+  # Spec 006: the chat API, with the orchestrator graph. Swagger is at /docs.
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    environment:
+      DATABASE_URL: *database-url
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      MCP_URL: http://mcp:8000/mcp
+    ports:
+      - "${API_HOST_PORT:-8080}:8000"
+    depends_on:
+      loader:
+        condition: service_completed_successfully
+      mcp:
+        condition: service_started
+
+  # Spec 011: the React screens. Open http://localhost:3000. nginx sends /api to the chat API.
+  react:
+    build: ./react
+    ports:
+      - "${REACT_HOST_PORT:-3000}:80"
+    depends_on:
+      api:
+        condition: service_started
+
+volumes:
+  pgdata:
