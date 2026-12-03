@@ -24,6 +24,12 @@ export const Close = (p: Props) => <Svg {...p}><path d="M6 6l12 12M18 6L6 18" />
 export const Plus = (p: Props) => <Svg {...p}><path d="M12 5v14M5 12h14" /></Svg>;
 export const Send = (p: Props) => <Svg size={18} {...p}><path d="M5 12h14M13 6l6 6-6 6" /></Svg>;
 export const Check = (p: Props) => <Svg {...p} width={2.4}><path d="M5 12l5 5 9-10" /></Svg>;
+export const Clock = (p: Props) => <Svg {...p}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></Svg>;
+export const Lock = (p: Props) => <Svg {...p}><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></Svg>;
+export const Star = (p: Props) => (
+  <Svg {...p}><path d="M12 3l2.7 5.8 6.3.7-4.7 4.3 1.3 6.2L12 16.9 6.4 20l1.3-6.2L3 9.5l6.3-.7z" /></Svg>
+);
+export const Chat = (p: Props) => <Svg {...p}><path d="M4 5h16v11H9l-5 4z" /></Svg>;
 export const Globe = (p: Props) => (
   <Svg {...p}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" /></Svg>
 );

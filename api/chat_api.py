@@ -16,7 +16,9 @@ from pydantic import BaseModel, Field
 from estimates import Estimator, PostgresEstimates
 from graph import build_graph
 from llm import ChatModel, OpenRouterChat
+from memory import PROCEDURAL, Memory, PostgresMemory
 from recipe_tools import McpRecipeTools, RecipeTools
+from rules import describe_meal
 from store import Connect, Store
 from translate import PostgresTranslations
 
@@ -111,6 +113,10 @@ class ChatResponse(BaseModel):
     """Only for compare."""
     recipe: Recipe | None = None
     """Only for confirm."""
+    meal_rules: list[str] = []
+    """The rules of this meal after this message, in short words, such as "No mushrooms" (spec 012)."""
+    learned: list[int] = []
+    """The ids of the long-term facts learned from this message. Insights marks them "new"."""
 
 
 class SessionInfo(BaseModel):
@@ -118,6 +124,38 @@ class SessionInfo(BaseModel):
     title: str | None
     language: str | None
     """The session language, such as "es". Empty before the first message."""
+    meal_rules: list[str] = []
+    """The rules of this meal of this chat, in short words, such as "No mushrooms" (spec 012)."""
+
+
+class Fact(BaseModel):
+    """One semantic fact about the person, such as avoid peanuts."""
+
+    id: int
+    kind: str
+    """language, prefer, avoid, or diet."""
+    value: str
+    other_names: list[str]
+    """Only for an avoid of one food, such as prawn and scampi for shrimp."""
+    created_at: datetime
+
+
+class Pick(BaseModel):
+    """One dish the person picked, from episodic memory."""
+
+    recipe_id: int
+    title: str
+    picked_at: datetime
+
+
+class LongTermMemory(BaseModel):
+    """What a new chat can still see (spec 012). The same in every chat."""
+
+    facts: list[Fact]
+    picks: list[Pick]
+    """The latest picks, newest first."""
+    rules: list[str]
+    """Procedural memory: the short rules in the code, the same for every person."""
 
 
 class SessionItem(BaseModel):
@@ -139,11 +177,12 @@ class Message(BaseModel):
     """For a compare: the recipes side by side again."""
 
 
-def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAPI:
+def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, memory: Memory | None = None) -> FastAPI:
     store = Store(connect)
     estimator = Estimator(model, tools, PostgresEstimates(connect))
     translations = PostgresTranslations(connect)
-    graph = build_graph(model, tools, estimator, translations)
+    memory = memory or PostgresMemory(connect)
+    graph = build_graph(model, tools, estimator, translations, memory)
     app = FastAPI(title="TastyAI chat API")
 
     @app.post("/sessions", status_code=201)
@@ -179,8 +218,7 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
             )
         picked = turn.get("recipe") if kind == "confirm" else None
         await store.save_turn(
-            request.session_id, request.message, kind, turn["reply"], cards, turn.get("always"), turn.get("this_meal"),
-            turn.get("language"),
+            request.session_id, request.message, kind, turn["reply"], cards, turn.get("this_meal"), turn.get("language"),
             recipe_id=picked["id"] if picked else None,
             compared_ids=[c["id"] for c in turn.get("compared", [])] if kind == "compare" else None,
         )
@@ -193,6 +231,8 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
             cards=[_short(c) for c in cards] if kind in ("new", "refine") else None,
             compared=[_short(c) for c in turn.get("compared", [])] if kind == "compare" else None,
             recipe=turn.get("recipe") if kind == "confirm" else None,
+            meal_rules=describe_meal(turn.get("this_meal", {})),
+            learned=turn.get("learned", []),
         )
 
     @app.get("/sessions")
@@ -202,11 +242,28 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools) -> FastAP
 
     @app.get("/sessions/{session_id}")
     async def session(session_id: UUID) -> SessionInfo:
-        """One chat: its title and its language."""
+        """One chat: its title, its language, and its rules of this meal."""
         found = await store.get_session(session_id)
         if found is None:
             raise HTTPException(404, "Session not found.")
-        return found
+        return SessionInfo(**found, meal_rules=describe_meal(found["this_meal"]))
+
+    @app.get("/memory")
+    async def long_term_memory() -> LongTermMemory:
+        """Long-term memory: the facts, the latest picks, and the rules in the code. The same in every chat."""
+        saved = await memory.load()
+        return LongTermMemory(facts=saved["facts"], picks=await memory.history(), rules=PROCEDURAL)
+
+    @app.delete("/memory/facts/{fact_id}", status_code=204)
+    async def remove_fact(fact_id: int) -> None:
+        """The remove button on a badge: deletes that one fact. The language cannot be removed."""
+        if not await memory.remove(fact_id):
+            raise HTTPException(404, "Fact not found.")
+
+    @app.delete("/memory/facts", status_code=204)
+    async def clear_preferences() -> None:
+        """"Clear preferences": deletes every prefer, avoid, and diet. The picked dishes and the chats stay."""
+        await memory.clear()
 
     @app.get("/sessions/{session_id}/messages")
     async def messages(session_id: UUID) -> list[Message]:

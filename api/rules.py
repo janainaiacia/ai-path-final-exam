@@ -1,6 +1,7 @@
 """Spec 007: the code part of reading the message. The model suggests, and the code decides.
 
-- The rules for always are only added, never removed by the model.
+- The rules for always are only added, never removed by the model. They are saved in long-term
+  memory (spec 012), so a person can have more than one diet, such as vegetarian and gluten-free.
 - A "new" message starts the rules of this meal again; a "refine" takes the model's full new list.
 - Word flags become numbers, so the code can compare numbers.
 """
@@ -49,13 +50,16 @@ def other_names(raw, avoid: list[str]) -> dict[str, list[str]]:
 
 
 def clean_always(raw) -> dict:
+    """The rules for always. The model writes one "diet"; the saved rules have a list of "diets"."""
     raw = raw if isinstance(raw, dict) else {}
     avoid = words(raw.get("avoid"))
+    saved_diets = raw.get("diets") if isinstance(raw.get("diets"), list) else []
+    diets = [d for d in (diet_name(v) for v in [*saved_diets, raw.get("diet")]) if d]
     return {
         "prefer": words(raw.get("prefer")),
         "avoid": avoid,
         "other_names": other_names(raw.get("other_names"), avoid),
-        "diet": diet_name(raw.get("diet")),
+        "diets": words(diets),
     }
 
 
@@ -77,7 +81,8 @@ def clean_this_meal(raw) -> dict:
 
 
 def merge_always(saved: dict, from_model: dict) -> dict:
-    """The model can add a rule for always, but never remove one."""
+    """The model can add a rule for always, but never remove one. A new diet is added, so
+    "I'm celiac" after "I'm vegetarian" keeps both."""
     saved, from_model = clean_always(saved), clean_always(from_model)
     avoid = words(saved["avoid"] + from_model["avoid"])
     # The other names are written once. A saved list wins, so it cannot change later.
@@ -86,7 +91,7 @@ def merge_always(saved: dict, from_model: dict) -> dict:
         "prefer": words(saved["prefer"] + from_model["prefer"]),
         "avoid": avoid,
         "other_names": {w: names[w] for w in avoid if w in names},
-        "diet": from_model["diet"] or saved["diet"],
+        "diets": words(saved["diets"] + from_model["diets"]),
     }
 
 
@@ -125,7 +130,7 @@ def avoid_list(always: dict, this_meal: dict) -> list[str]:
     out: list[str] = []
     for word in always["avoid"] + meal["avoid"]:
         out += words_of_groups(groups_of(word)) or [word, *names.get(word, [])]
-    for diet in (always["diet"], meal["diet"]):
+    for diet in [*always["diets"], meal["diet"]]:
         if diet:
             out += words_of_groups(DIETS[diet])
     return words(out)
@@ -141,7 +146,7 @@ def said_diets(always: dict, this_meal: dict) -> list[str]:
     """The diets the person follows, such as "vegetarian". Kept apart from the foods, so the reply
     does not read a diet as an ingredient, or as a tag on the recipe."""
     always, meal = clean_always(always), clean_this_meal(this_meal)
-    return words([d for d in (always["diet"], meal["diet"]) if d])
+    return words([d for d in [*always["diets"], meal["diet"]] if d])
 
 
 def new_avoids(before_always: dict, before_meal: dict, after_always: dict, after_meal: dict) -> dict:
@@ -163,8 +168,8 @@ def new_avoids(before_always: dict, before_meal: dict, after_always: dict, after
             out_groups += groups_of(word)
         else:
             out_words += [word, *names.get(word, [])]
-    for diet, old_diets in ((after_always["diet"], (before_always["diet"], before_meal["diet"])),
-                            (after_meal["diet"], (before_always["diet"], before_meal["diet"]))):
+    old_diets = {*before_always["diets"], before_meal["diet"]}
+    for diet in [*after_always["diets"], after_meal["diet"]]:
         if diet and diet not in old_diets:
             out_groups += DIETS[diet]
     result = {}
@@ -226,3 +231,26 @@ def newest_rules(before: dict, after: dict) -> list[str]:
 def prefer_words(always: dict, this_meal: dict) -> list[str]:
     """The saved prefers and the prefers of this meal. They push the search, they do not filter."""
     return words(clean_always(always)["prefer"] + clean_this_meal(this_meal)["prefer"])
+
+
+def describe_meal(this_meal: dict) -> list[str]:
+    """The rules of this meal in short words, for the Context part of Insights (spec 012).
+
+    "Faster" and "fewer carbs" are said without a number, because the number depends on the
+    estimates of the recipes to beat.
+    """
+    meal = clean_this_meal(this_meal)
+    out = [f"With {w}" for w in meal["must_have"]]
+    out += [f"No {w}" for w in meal["avoid"]]
+    if meal["diet"]:
+        out.append(meal["diet"].capitalize())
+    if meal["max_minutes"]:
+        out.append(f"{'Quick · ' if 'quick' in meal['flags'] else ''}max {meal['max_minutes']} min")
+    if meal["max_carbs_g"]:
+        out.append(f"{'Low carb · ' if 'low_carb' in meal['flags'] else ''}max {meal['max_carbs_g']} g carbs")
+    if "faster" in meal["flags"]:
+        out.append("Faster than the earlier list")
+    if "less_carbs" in meal["flags"]:
+        out.append("Fewer carbs than the earlier list")
+    out += [f"Prefer {w}" for w in meal["prefer"]]
+    return [text[0].upper() + text[1:] for text in out]

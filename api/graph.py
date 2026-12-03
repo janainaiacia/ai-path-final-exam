@@ -1,13 +1,14 @@
 """Spec 006: the orchestrator, a LangGraph graph. One run is one turn.
 
-read the message --kind--> search (new, refine) --good enough--> estimate --> reply
-                                                --not enough--> recipe agent --> estimate
-                           compare               ------------------------------> reply
-                           open recipe (confirm) ------------------------------>
-                           (other) ---------------------------------------------->
+load memory --> read the message --kind--> search (new, refine) --good enough--> estimate --> reply --> save memory
+                                                                --not enough--> recipe agent --> estimate
+                                           compare               ------------------------------> reply
+                                           open recipe (confirm) ------------------------------>
+                                           (other) ---------------------------------------------->
 
 Spec 009 added the recipe agent and the estimates. The first search is ordinary code. The
 agent runs only when the first search was not good enough.
+Spec 012 added long-term memory: the first node loads it, and the last node saves it.
 """
 
 import json
@@ -19,11 +20,13 @@ from langgraph.graph import END, START, StateGraph
 
 import agent
 import language as lang
+import memory as mem
 import prompts
 import rules
 import translate
 from estimates import Estimator
 from llm import ChatModel
+from memory import Memory
 from recipe_tools import RecipeTools
 from steps import step as _step
 from translate import TranslationTable
@@ -47,6 +50,7 @@ class Turn(TypedDict, total=False):
     # The latest list on screen, in order. "The second one" is position 2 here.
     latest_list: list[dict]
     # The rules so far. "read the message" replaces them with the rules after this message.
+    # The rules for always come from long-term memory (spec 012). The rules of this meal come from the chat.
     always: dict
     this_meal: dict
     # The session language (spec 010). Loaded from the session, and decided again after reading the message.
@@ -84,11 +88,46 @@ class Turn(TypedDict, total=False):
     quick_replies: list[str]
     # For a confirm in another language: whether every line was translated, and which ones were missing.
     translation: dict
+    # Spec 012: long-term memory. "load memory" fills these from the semantic and episodic tables.
+    saved_facts: list[dict]
+    # The last picked dishes, newest first: {"recipe_id", "title", "picked_at"}.
+    picks: list[dict]
+    # The recipe picked on this turn, with its English title, for episodic memory.
+    picked: dict | None
+    # Filled by "save memory": the ids of the facts learned on this turn.
+    learned: list[int]
     # Each node adds its steps. They are joined, not replaced.
     steps: Annotated[list[dict], operator.add]
 
 
-def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, translations: TranslationTable):
+def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, translations: TranslationTable,
+                memory: Memory):
+    async def load_memory(turn: Turn) -> dict:
+        """The saved facts become the rules for always, in every chat. Context stays with the chat."""
+        started = time.perf_counter()
+        saved = await memory.load()
+        return {
+            "saved_facts": saved["facts"],
+            "always": mem.always_from(saved["facts"]),
+            "picks": saved["picks"],
+            "steps": [_step("load memory", "function", started)],
+        }
+
+    async def save_memory(turn: Turn) -> dict:
+        """Ordinary code decides what is saved (spec 012). The model never chooses a memory kind.
+
+        The rules for always become semantic rows, the language too. A pick becomes an episodic row.
+        Nothing in this_meal and nothing in refers_to is saved here.
+        """
+        started = time.perf_counter()
+        learned = await memory.save(
+            mem.facts_from(turn.get("always", {})),
+            turn.get("language") or None,
+            turn.get("picked") if turn["kind"] == "confirm" else None,
+            turn.get("session_id"),
+        )
+        return {"learned": learned, "steps": [_step("save memory", "function", started)]}
+
     async def read_message(turn: Turn) -> dict:
         started = time.perf_counter()
         shown_ids = {r["recipe_id"] for r in turn["shown"]}
@@ -96,7 +135,8 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             return _picked(turn, started)
         answer = await model.complete(
             prompts.read_message(
-                turn["history"], turn["message"], turn["shown"], turn.get("always", {}), turn.get("this_meal", {})
+                turn["history"], turn["message"], turn["shown"], turn.get("always", {}), turn.get("this_meal", {}),
+                mem.summary(turn.get("picks", [])),
             ),
             temperature=0,
             json=True,
@@ -153,8 +193,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         # because the title lookup needs the name alone.
         words = turn.get("search_words") or turn["message"]
         query = dish_name or " ".join([words, *rules.prefer_words(always, meal)])
-        # A refine leaves out every recipe already shown since the latest "new", so the next ones come back.
-        leave_out = [] if turn["kind"] == "new" else [r["recipe_id"] for r in turn["shown"]]
+        leave_out = _leave_out(turn)
         found = await tools.search(
             query, agent.search_size(count, limits) if has_rule else count, leave_out,
             must_have=meal.get("must_have", []),
@@ -197,7 +236,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             prefer=rules.prefer_words(always, meal),
             # The same avoid list as the first search, joined again by the code.
             avoid=rules.avoid_list(always, meal),
-            leave_out=[] if turn["kind"] == "new" else [r["recipe_id"] for r in turn["shown"]],
+            leave_out=_leave_out(turn),
             count=turn.get("count") or DEFAULT_COUNT,
             limits=turn["limits"],
             newest=turn.get("newest_rules", []),
@@ -253,7 +292,9 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         # The full recipe comes with its whole estimate. If it has none yet, the code asks for one first.
         estimates, estimate_steps = await _estimates([found[0]["id"]], found)
         recipe = {**found[0], "estimate": estimates.get(found[0]["id"])}
-        return {"recipe": recipe, "steps": steps + estimate_steps}
+        # The English title, before the reply translates the recipe, for episodic memory.
+        picked = {"recipe_id": recipe["id"], "title": recipe["title"]}
+        return {"recipe": recipe, "picked": picked, "steps": steps + estimate_steps}
 
     async def reply(turn: Turn) -> dict:
         started = time.perf_counter()
@@ -276,6 +317,9 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         }[kind]()
         if turn.get("new_avoids"):
             data["new things to avoid"] = turn["new_avoids"]
+        if turn.get("picks"):
+            # Spec 012: so the reply can say "Something different from the Cacciatore you had last week?".
+            data["dishes the person picked before"] = {"today": mem.today(), "dishes": mem.summary(turn["picks"])}
 
         # What the reply call writes besides the message (spec 010). English recipes are not translated.
         fields = ["message", "quick_replies"]
@@ -321,6 +365,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         return out
 
     graph = StateGraph(Turn)
+    graph.add_node("load memory", load_memory)
     graph.add_node("read the message", read_message)
     graph.add_node("search", search)
     graph.add_node("recipe agent", recipe_agent)
@@ -328,7 +373,9 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
     graph.add_node("compare", compare)
     graph.add_node("open the recipe", open_recipe)
     graph.add_node("reply", reply)
-    graph.add_edge(START, "read the message")
+    graph.add_node("save memory", save_memory)
+    graph.add_edge(START, "load memory")
+    graph.add_edge("load memory", "read the message")
     graph.add_conditional_edges(
         "read the message",
         lambda turn: turn["kind"],
@@ -341,7 +388,8 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
     graph.add_edge("recipe agent", "estimate")
     for node in ("estimate", "compare", "open the recipe"):
         graph.add_edge(node, "reply")
-    graph.add_edge("reply", END)
+    graph.add_edge("reply", "save memory")
+    graph.add_edge("save memory", END)
     return graph.compile()
 
 
@@ -366,6 +414,19 @@ def _picked(turn: Turn, started: float) -> dict:
         "new_avoids": {},
         "steps": [_step("pick from a card", "function", started)],
     }
+
+
+def _leave_out(turn: Turn) -> list[int]:
+    """The recipes the search must not suggest.
+
+    A refine leaves out every recipe already shown since the latest "new", so the next ones come
+    back. "Give me more" reads only this chat, not the episodic table.
+    A new request leaves out the last picked dishes, so the person gets something new (spec 012).
+    The title lookup still finds a picked dish that the person names.
+    """
+    if turn["kind"] == "new":
+        return [p["recipe_id"] for p in turn.get("picks", [])]
+    return [r["recipe_id"] for r in turn["shown"]]
 
 
 def _cards(chosen: list[dict]) -> list[dict]:

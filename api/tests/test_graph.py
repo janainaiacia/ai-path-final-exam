@@ -26,7 +26,7 @@ def step_names(result):
 def test_new_searches_with_the_english_words_and_shows_three_cards():
     label = {"kind": "new", "refers_to": [], "count": None, "search_words": "chicken cacciatore"}
     result, model, tools = run(label, message="Quiero un pollo cacciatore")
-    assert step_names(result) == ["read the message", "search recipes", "estimate recipes", "write the reply"]
+    assert step_names(result) == ["load memory", "read the message", "search recipes", "estimate recipes", "write the reply", "save memory"]
     assert [c["position"] for c in result["cards"]] == [1, 2, 3]
     assert tools.searches == [
         {"query": "chicken cacciatore", "count": 3, "leave_out_ids": [], "must_have": [], "avoid": [],
@@ -38,7 +38,7 @@ def test_refine_leaves_out_the_recipes_already_shown_and_uses_the_count():
     history = [{"role": "user", "content": "chicken cacciatore"}, {"role": "assistant", "content": "Here."}]
     label = {"kind": "refine", "refers_to": [], "count": 2, "search_words": "chicken cacciatore"}
     result, _, tools = run(label, "give me 2 more", SHOWN, history)
-    assert step_names(result) == ["read the message", "search recipes", "estimate recipes", "write the reply"]
+    assert step_names(result) == ["load memory", "read the message", "search recipes", "estimate recipes", "write the reply", "save memory"]
     assert tools.searches[0]["leave_out_ids"] == [4280, 121648, 384224]
     assert tools.searches[0]["count"] == 2
     assert tools.searches[0]["query"] == "chicken cacciatore"
@@ -47,7 +47,7 @@ def test_refine_leaves_out_the_recipes_already_shown_and_uses_the_count():
 
 def test_compare_does_not_search_or_call_a_tool():
     result, _, tools = run({"kind": "compare", "refers_to": [4280, 121648], "count": None}, "which is faster?", SHOWN)
-    assert step_names(result) == ["read the message", "compare", "write the reply"]
+    assert step_names(result) == ["load memory", "read the message", "compare", "write the reply", "save memory"]
     assert [r["id"] for r in result["compared"]] == [4280, 121648]
     assert tools.searches == [] and tools.gets == []
 
@@ -59,14 +59,14 @@ def test_compare_without_refers_to_uses_the_whole_latest_list():
 
 def test_confirm_opens_the_recipe_and_does_not_search():
     result, _, tools = run({"kind": "confirm", "refers_to": [121648], "count": None}, "the second one", SHOWN)
-    assert step_names(result) == ["read the message", "get recipes", "estimate recipes", "write the reply"]
+    assert step_names(result) == ["load memory", "read the message", "get recipes", "estimate recipes", "write the reply", "save memory"]
     assert result["recipe"]["notes"] == ["Can also use thighs."]
     assert tools.searches == [] and tools.gets == [[121648]]
 
 
 def test_other_goes_straight_to_the_reply():
     result, _, tools = run({"kind": "other", "refers_to": [], "count": None}, "what's the weather?")
-    assert step_names(result) == ["read the message", "write the reply"]
+    assert step_names(result) == ["load memory", "read the message", "write the reply", "save memory"]
     assert tools.searches == [] and tools.gets == []
 
 
@@ -88,6 +88,6 @@ def test_reading_uses_temperature_0_and_the_reply_0_5():
 
 def test_every_step_has_a_kind_a_latency_and_tokens():
     result, _, _ = run({"kind": "new", "refers_to": [], "count": None})
-    assert [s["kind"] for s in result["steps"]] == ["model call", "MCP tool", "API tool", "model call"]
+    assert [s["kind"] for s in result["steps"]] == ["function", "model call", "MCP tool", "API tool", "model call", "function"]
     assert all(s["latency_ms"] >= 0 for s in result["steps"])
-    assert [s["tokens"] for s in result["steps"]] == [100, 0, 80, 50]
+    assert [s["tokens"] for s in result["steps"]] == [0, 100, 0, 80, 50, 0]

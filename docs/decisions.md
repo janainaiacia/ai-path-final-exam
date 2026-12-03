@@ -247,6 +247,7 @@ Each decision says:
 - **Decision:** the session keeps `always` (from `V3_1`) and `this_meal`. Each message loads them and saves the new ones.
 - **Why:** the rules must survive between messages, and the model cannot remove a rule for always.
 - **Spec:** 007
+- **Replaced in step 012:** the rules for always moved to long-term memory, and `V6` drops the `always` column. Only `this_meal` stays on the session. See "The rules for always live in semantic memory, not on the chat".
 
 ## Step 008 — Diets
 
@@ -398,3 +399,70 @@ Each decision says:
 - **Decision:** when the API answers 404 for a chat, the screen starts a new chat with the message, or opens a new chat, and shows a short note.
 - **Why:** after I cleaned up test chats, a tab that was still open on one of them showed "Session not found" and the message was lost.
 - **Spec:** 011 (Changes, 2026-12-03)
+
+### Each reply stays in its own chat
+
+- **Decision:** the screen tracks which chats have a message on its way, one by one. A reply that arrives after the person switched chats is not shown in the chat on screen. It is already saved, so it shows up when its chat is opened again.
+- **Why:** the screen added every reply to whatever chat was open when it arrived, so a slow reply could appear in another chat. The "thinking" note and the locked input also followed the person into the other chat.
+- **Spec:** 011, 012
+
+## Step 012 — Memory
+
+### Two parts: Context and long-term memory
+
+- **Decision:** Context belongs to one chat: its recent messages, its recipes, and its rules for this meal, all saved with the chat (spec 006). Long-term memory is the same in every chat: semantic facts and episodic picks in Postgres, and procedural rules in the code.
+- **Why:** "no mushrooms tonight" must not follow the person into tomorrow's chat, but "I'm allergic to peanuts" must.
+- **Not chosen:** one memory for everything. A rule for one meal would hide recipes in every later chat.
+- **Spec:** 012
+
+### Two tables, one row per fact or pick
+
+- **Decision:** `semantic_memory` has one row per fact, with a kind (`language`, `prefer`, `avoid`, `diet`) and a value, and `UNIQUE (kind, value)`. `episodic_memory` has one row per pick, with the recipe id, its English title, and the chat. Both come from `V6__create_memory_tables.sql` and start empty. There is no users table, because the app has one person.
+- **Why:** one row per fact lets the screen remove one badge, and the unique key means the same fact is never stored twice, even when two chats save it at the same time.
+- **Not chosen:** one JSON object with every fact. Removing one fact would mean rewriting the whole object.
+- **Spec:** 012
+
+### The rules for always live in semantic memory, not on the chat
+
+- **Decision:** the first node of the graph, "load memory", turns the saved facts into the rules for always. The last node, "save memory", saves the new ones. `V6` drops the `always` column of the sessions table.
+- **Why:** with a copy on each chat, "Clear preferences" could not really clear an allergy: an old chat would bring it back.
+- **Not chosen:** keeping the column and not using it. A column nobody reads is confusing.
+- **Spec:** 012, replaces "The rules live on the session" (007)
+
+### A person can have more than one diet
+
+- **Decision:** the rules for always keep a list of diets. A new diet is added, and it does not replace the old one.
+- **Why:** "I'm celiac" after "I'm vegetarian" must keep both. If gluten-free replaced vegetarian, meat would come back without the person seeing why. The model can add a rule for always, but never remove one (spec 007). The person removes a diet with its badge.
+- **Not chosen:** one diet, where the newest wins. That was the rule before this step, inside one chat.
+- **Spec:** 012
+
+### One language row, the latest one
+
+- **Decision:** semantic memory keeps one `language` row, the language of the latest chat. It is only information for Insights, and it has no remove button.
+- **Why:** a new chat uses the language of its own first message (spec 010), so a list of old languages would not change anything.
+- **Spec:** 012
+
+### The picked dish is saved with its English title
+
+- **Decision:** an episodic row keeps the English title from the recipes table, not the translated title on the card.
+- **Why:** the read call turns a named dish into an English `dish_name` for the title lookup, and the frame of Insights is in English. The reply translates the name when it mentions it.
+- **Spec:** 012
+
+### A new search leaves out the last 3 picks, "give me more" does not read them
+
+- **Decision:** on a `new` request, the search and the recipe agent leave out the last 3 different dishes the person picked. The read call and the reply call get them as "title, day". A `refine` leaves out only what the open chat showed.
+- **Why:** the person gets something new, and the reply can say "Something different from the Vegetarian Pasta you had today?". The title lookup does not use the leave-out list, so a picked dish that the person names is still found.
+- **Spec:** 012
+
+### Procedural memory stays in the code
+
+- **Decision:** the rules the assistant always follows are the prompts and the code. `GET /memory` returns a short list of them for Insights, from a constant in `api/memory.py`.
+- **Why:** they are the same for every person, and a message must never change them.
+- **Not chosen:** rules in Postgres. Then a message could, in theory, write a new instruction.
+- **Spec:** 012
+
+### "Clear preferences" asks first
+
+- **Decision:** the button asks "Clear every avoid, diet, and prefer?" before it deletes them. The remove button on one badge does not ask.
+- **Why:** one click could delete an allergy, and the person might not notice. One badge is easy to see and to say again.
+- **Spec:** 012

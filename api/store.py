@@ -31,7 +31,7 @@ class Store:
         async with await self._connect() as conn:
             session = await (
                 await conn.execute(
-                    "SELECT part_start, this_meal, always, language FROM sessions WHERE id = %s", (session_id,)
+                    "SELECT part_start, this_meal, language FROM sessions WHERE id = %s", (session_id,)
                 )
             ).fetchone()
             if session is None:
@@ -56,17 +56,17 @@ class Store:
             "history": [{"role": r[0], "content": r[1]} for r in history],
             "shown": shown,
             "latest_list": [r for r in shown if r["message_id"] == latest],
+            # The rules of this meal belong to this chat. The rules for always come from long-term memory (spec 012).
             "this_meal": session[1],
-            "always": session[2],
-            "language": session[3],
+            "language": session[2],
         }
 
     async def save_turn(
         self, session_id: UUID, message: str, kind: str, reply: str, cards: list[dict],
-        always: dict | None = None, this_meal: dict | None = None, language: str | None = None,
+        this_meal: dict | None = None, language: str | None = None,
         recipe_id: int | None = None, compared_ids: list[int] | None = None,
     ) -> int:
-        """Save the message, the reply, the recipes it showed, and the rules after this message, all together."""
+        """Save the message, the reply, the recipes it showed, and the rules of this meal after this message, all together."""
         async with await self._connect() as conn, conn.transaction():
             user_id = (
                 await (
@@ -83,8 +83,8 @@ class Store:
                 # A new topic: "since the latest new" starts here.
                 await conn.execute("UPDATE sessions SET part_start = %s WHERE id = %s", (user_id, session_id))
             await conn.execute(
-                "UPDATE sessions SET this_meal = %s, always = %s, language = %s WHERE id = %s",
-                (Jsonb(this_meal or {}), Jsonb(always or {}), language, session_id),
+                "UPDATE sessions SET this_meal = %s, language = %s WHERE id = %s",
+                (Jsonb(this_meal or {}), language, session_id),
             )
             reply_id = (
                 await (
@@ -105,12 +105,12 @@ class Store:
         return reply_id
 
     async def get_session(self, session_id: UUID) -> dict | None:
-        """One chat: its title and its language (spec 010), for the screen."""
+        """One chat: its title, its language (spec 010), and its rules of this meal (spec 012), for the screen."""
         async with await self._connect() as conn:
             row = await (
-                await conn.execute("SELECT id, title, language FROM sessions WHERE id = %s", (session_id,))
+                await conn.execute("SELECT id, title, language, this_meal FROM sessions WHERE id = %s", (session_id,))
             ).fetchone()
-        return {"id": row[0], "title": row[1], "language": row[2]} if row else None
+        return {"id": row[0], "title": row[1], "language": row[2], "this_meal": row[3]} if row else None
 
     async def list_sessions(self) -> list[dict]:
         """The chats with at least one message, newest first."""

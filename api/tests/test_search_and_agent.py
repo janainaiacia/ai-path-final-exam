@@ -54,7 +54,7 @@ def test_with_no_rule_and_good_results_the_agent_does_not_run():
     result, model, tools = run({"kind": "new", "search_words": "chicken"})
     assert tools.searches[0]["count"] == 3
     assert result["good_enough"] is True and model.agent_calls == []
-    assert names(result) == ["read the message", "search recipes", "estimate recipes", "write the reply"]
+    assert names(result) == ["load memory", "read the message", "search recipes", "estimate recipes", "write the reply", "save memory"]
     assert all(c["estimate"] for c in result["cards"])
 
 
@@ -72,7 +72,7 @@ def test_a_time_rule_asks_for_10_and_estimates_right_away():
     assert result["good_enough"] is True and model.agent_calls == []
     assert [c["id"] for c in result["cards"]] == [4280, 121648, 7]
     # The estimate node has nothing left to do, so it makes no new step.
-    assert names(result) == ["read the message", "search recipes", "estimate recipes", "write the reply"]
+    assert names(result) == ["load memory", "read the message", "search recipes", "estimate recipes", "write the reply", "save memory"]
 
 
 def test_more_than_10_recipes_asked_means_a_bigger_search():
@@ -134,8 +134,8 @@ def test_the_agent_searches_again_and_the_code_adds_the_safety_rules():
     assert again["leave_out_ids"] == [384224] and again["title_lookup"] is False
     assert result["agent_searches"] == ["lemon chicken"]
     assert [c["id"] for c in result["cards"]] == [7]
-    assert names(result) == ["read the message", "search recipes", "estimate recipes", "recipe agent",
-                             "agent: search recipes", "agent: estimate recipes", "recipe agent", "write the reply"]
+    assert names(result) == ["load memory", "read the message", "search recipes", "estimate recipes", "recipe agent",
+                             "agent: search recipes", "agent: estimate recipes", "recipe agent", "write the reply", "save memory"]
     assert [s["kind"] for s in result["steps"] if s["name"] == "recipe agent"] == ["agent", "agent"]
 
 

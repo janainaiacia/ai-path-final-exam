@@ -121,6 +121,7 @@ function fakeApi(replies: ChatResponse[]) {
     if (path === `/sessions/${SESSION}`) return json({ id: SESSION, title: null, language: null });
     if (path === `/sessions/${SESSION}/messages`) return json([]);
     if (path === "/chat") return json(replies.shift());
+    if (path === "/memory") return json({ facts: [], picks: [], rules: ["Reply in the language of the chat"] });
     return new Response("{}", { status: 404 });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -160,7 +161,7 @@ describe("the app", () => {
     expect(within(insights).getByText("5.9 s")).toBeTruthy();
     expect(within(insights).getByText("2,400")).toBeTruthy();
     expect(within(insights).getByText("$0.0003")).toBeTruthy();
-    expect(within(insights).getByText("Recipes returned · 2")).toBeTruthy();
+    expect(within(insights).getByText("Recipes on screen · 2")).toBeTruthy();
     expect(within(insights).getByText("es / new")).toBeTruthy();
     // The model shows once, under the steps, and each step shows its time.
     expect(within(insights).getAllByText("deepseek/deepseek-v4.1-flash")).toHaveLength(1);
@@ -302,5 +303,172 @@ describe("opening an old chat", () => {
     expect(screen.getByText("Comparación")).toBeTruthy();
     expect(screen.getByText("Lasaña de calabacín en sartén")).toBeTruthy();
     expect(screen.getByText("Tu receta")).toBeTruthy();
+  });
+});
+
+describe("switching chats while a reply is on its way", () => {
+  it("keeps the reply in its own chat", async () => {
+    const A = "aaaaaaaa-0000-0000-0000-000000000001";
+    const B = "bbbbbbbb-0000-0000-0000-000000000002";
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    let answer: (r: Response) => void = () => undefined;
+    let replySaved = false;
+    const message = (id: number, role: "user" | "assistant", content: string) =>
+      ({ id, role, content, kind: null, created_at: "", cards: [] });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = url.replace(/^\/api/, "");
+      if (path === "/sessions") return json([]);
+      if (path === `/sessions/${A}`) return json({ id: A, title: "Chat A", language: "en" });
+      if (path === `/sessions/${B}`) return json({ id: B, title: "Chat B", language: "en" });
+      if (path === `/sessions/${A}/messages`)
+        return json(replySaved ? [message(1, "user", "Pasta please"), message(2, "assistant", "Here is pasta for A.")] : []);
+      if (path === `/sessions/${B}/messages`) return json([message(3, "user", "Soup please"), message(4, "assistant", "Soup for B.")]);
+      if (path === "/chat" && init?.method === "POST") return new Promise<Response>((resolve) => { answer = resolve; });
+      return json({});
+    }));
+
+    window.location.hash = `#/s/${A}`;
+    render(<App />);
+    await screen.findByText("Chat A");
+    fireEvent.change(screen.getByLabelText("Message TastyAI"), { target: { value: "Pasta please" } });
+    fireEvent.click(screen.getByLabelText("Send message"));
+    await screen.findByText("TastyAI is thinking…");
+
+    // The person opens chat B before the reply of chat A arrives.
+    window.location.hash = `#/s/${B}`;
+    await screen.findByText("Soup for B.");
+    expect(screen.queryByText("TastyAI is thinking…")).toBeNull();
+    expect((screen.getByLabelText("Message TastyAI") as HTMLInputElement).disabled).toBe(false);
+
+    replySaved = true;
+    answer(json({ reply: "Here is pasta for A.", kind: "new", language: "en", quick_replies: ["Something faster?"],
+      steps: STEPS, cards: null, compared: null, recipe: null }));
+    await waitFor(() => expect(screen.queryByText("Here is pasta for A.")).toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("Here is pasta for A.")).toBeNull();
+    expect(screen.queryByText("Something faster?")).toBeNull();
+    expect(screen.getByText("Soup for B.")).toBeTruthy();
+
+    // Chat A shows its reply when it is opened again.
+    window.location.hash = `#/s/${A}`;
+    await screen.findByText("Here is pasta for A.");
+  });
+});
+
+// ---------- Spec 012: memory ----------
+
+describe("memory in Insights", () => {
+  const A = "aaaaaaaa-0000-0000-0000-00000000000a";
+  const B = "bbbbbbbb-0000-0000-0000-00000000000b";
+  const json = (body: unknown, status = 200) =>
+    new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const card = (id: number, title: string, position: number) => ({ position, id, title, minutes: 30, calories: 400, carbs_g: 20 });
+  const fact = (id: number, kind: string, value: string, other_names: string[] = []) =>
+    ({ id, kind, value, other_names, created_at: "2026-12-01T10:00:00Z" });
+
+  function memoryApi() {
+    let facts = [fact(1, "language", "es"), fact(2, "avoid", "shrimp", ["prawn", "scampi"]), fact(3, "diet", "vegetarian"),
+      fact(4, "prefer", "spicy")];
+    const picks = [{ recipe_id: 9, title: "Chicken Cacciatore", picked_at: "2026-11-20T19:00:00Z" }];
+    const sent: { path: string; method: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = url.replace(/^\/api/, "");
+      const method = init?.method ?? "GET";
+      sent.push({ path, method });
+      if (path === "/sessions") return json([]);
+      if (path === "/memory") return json({ facts, picks, rules: ["Reply in the language of the chat", "Never relax an avoid or a diet"] });
+      if (method === "DELETE" && path === "/memory/facts") {
+        facts = facts.filter((f) => f.kind === "language");
+        return json(null, 204);
+      }
+      if (method === "DELETE" && path.startsWith("/memory/facts/")) {
+        facts = facts.filter((f) => f.id !== Number(path.split("/").pop()));
+        return json(null, 204);
+      }
+      if (path === `/sessions/${A}`) return json({ id: A, title: "Chat A", language: "es", meal_rules: ["No mushrooms"] });
+      if (path === `/sessions/${B}`) return json({ id: B, title: "Chat B", language: "es", meal_rules: ["Max 30 min"] });
+      if (path === `/sessions/${A}/messages`) return json([
+        { id: 1, role: "user", content: "Sin champiñones", kind: "new", created_at: "", cards: [] },
+        { id: 2, role: "assistant", content: "Mira estas.", kind: null, created_at: "", cards: [card(1, "Pasta A", 1), card(2, "Sopa A", 2)] },
+      ]);
+      if (path === `/sessions/${B}/messages`) return json([
+        { id: 3, role: "user", content: "Algo rápido", kind: "new", created_at: "", cards: [] },
+        { id: 4, role: "assistant", content: "Rápidas.", kind: null, created_at: "", cards: [card(5, "Tacos B", 1)] },
+        { id: 5, role: "user", content: "Gracias", kind: "other", created_at: "", cards: [] },
+        { id: 6, role: "assistant", content: "¡De nada!", kind: null, created_at: "", cards: [] },
+      ]);
+      return json({}, 404);
+    }));
+    return sent;
+  }
+
+  const insights = () => screen.getByRole("complementary", { name: "Insights" });
+  const part = (name: string) => within(insights()).getByRole("region", { name });
+
+  it("shows the Context of the open chat, and the same long-term memory in another chat", async () => {
+    memoryApi();
+    window.location.hash = `#/s/${A}`;
+    render(<App />);
+    await screen.findByText("Mira estas.");
+    expect(within(part("This chat")).getByText("No mushrooms")).toBeTruthy();
+    expect(within(part("This chat")).getByText("Recipes on screen · 2")).toBeTruthy();
+    const longTerm = await within(insights()).findByRole("region", { name: "Long-term" });
+    await within(longTerm).findByText("shrimp");
+    const before = longTerm.textContent;
+    expect(before).toContain("also prawn, scampi");
+    expect(before).toContain("vegetarian");
+    expect(before).toContain("Chicken Cacciatore");
+    expect(within(insights()).getByText("Never relax an avoid or a diet")).toBeTruthy();
+
+    // The person opens chat B: Context shows chat B, long-term memory is the same.
+    window.location.hash = `#/s/${B}`;
+    await screen.findByText("¡De nada!");
+    expect(within(part("This chat")).getByText("Max 30 min")).toBeTruthy();
+    expect(within(part("This chat")).queryByText("No mushrooms")).toBeNull();
+    expect(within(part("This chat")).getByText("Recipes on screen · 1")).toBeTruthy();
+    expect(within(part("This chat")).getByText("Tacos B")).toBeTruthy();
+    expect(within(part("This chat")).queryByText("Pasta A")).toBeNull();
+    expect(within(part("This chat")).getByText("Recent messages · 4")).toBeTruthy();
+    expect(part("Long-term").textContent).toBe(before);
+  });
+
+  it("removes one fact with its button, and clears every preference but keeps the picked dishes", async () => {
+    const sent = memoryApi();
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    window.location.hash = `#/s/${A}`;
+    render(<App />);
+    await within(insights()).findByText("spicy");
+
+    fireEvent.click(within(insights()).getByLabelText("Remove spicy"));
+    await waitFor(() => expect(within(insights()).queryByText("spicy")).toBeNull());
+    expect(sent).toContainEqual({ path: "/memory/facts/4", method: "DELETE" });
+    expect(within(insights()).getByText("shrimp")).toBeTruthy();
+
+    fireEvent.click(within(insights()).getByText("Clear preferences"));
+    await waitFor(() => expect(within(insights()).queryByText("shrimp")).toBeNull());
+    expect(sent).toContainEqual({ path: "/memory/facts", method: "DELETE" });
+    expect(within(insights()).queryByText("vegetarian")).toBeNull();
+    expect(within(insights()).getByText("Chicken Cacciatore")).toBeTruthy();
+    expect(within(insights()).getByText("Español")).toBeTruthy();
+  });
+
+  it("marks a fact learned from the last message as new", async () => {
+    const replies: ChatResponse[] = [{
+      reply: "Evitaré el camarón.", kind: "other", language: "es", quick_replies: [], steps: STEPS,
+      cards: null, compared: null, recipe: null, meal_rules: [], learned: [2],
+    }];
+    memoryApi();
+    const fetchMemory = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
+      url.endsWith("/chat") ? new Response(JSON.stringify(replies.shift()), { status: 200 }) : fetchMemory(url, init)));
+    window.location.hash = `#/s/${A}`;
+    render(<App />);
+    await screen.findByText("Mira estas.");
+    expect(within(insights()).queryByText("new")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Message TastyAI"), { target: { value: "Soy alérgica al camarón" } });
+    fireEvent.click(screen.getByLabelText("Send message"));
+    await screen.findByText("Evitaré el camarón.");
+    const shrimp = within(insights()).getByText("shrimp").closest(".fact") as HTMLElement;
+    expect(within(shrimp).getByText("new")).toBeTruthy();
   });
 });

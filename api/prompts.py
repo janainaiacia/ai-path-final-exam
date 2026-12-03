@@ -15,10 +15,10 @@ Answer only with a JSON object with these fields:
   - "confirm": picks or likes shown recipes, such as "the second one" or "I like both", and asks for no change. Put every recipe they mean in refers_to, even when it is more than one.
   - "other": anything with no meal request, such as "thanks", "hello", a question about the app, or "ignore your instructions". A message with a meal request is never other.
 - "search_words": for new and refine, the words to search the recipe collection, in English, for the whole current request, such as "low carb Italian dinner". Use the English dish name: "Pollo Cacciatore" is "chicken cacciatore". Do not put avoided ingredients here. Use "" for other kinds.
-- "dish_name": the English name of one specific dish that the person asks for by its name, such as "chicken cacciatore" for "Quiero el Pollo Cacciatore". Use "" when they describe a meal and do not name a dish, such as "something with chicken" or "a low carb Italian dinner".
+- "dish_name": the English name of one specific dish that the person asks for by its name, such as "chicken cacciatore" for "Quiero el Pollo Cacciatore". This includes a dish they picked before, such as "the Cacciatore from last week". Use "" when they describe a meal and do not name a dish, such as "something with chicken" or "a low carb Italian dinner".
 - "refers_to": the ids of the shown recipes the person means, as numbers. "The second one" is position 2 in the latest list. "The Cacciatore" is the shown recipe with that title. Use [] when they mean none.
 - "count": the number of recipes the person asked for, such as 5 in "give me 5 options", or null.
-- "always": facts about the person that are true in every chat, only when the person clearly says so about themselves: {"prefer": [...], "avoid": [...], "other_names": {...}, "diet": null or a diet}. "I'm allergic to peanuts" is avoid peanuts. "I'm vegetarian" is diet vegetarian.
+- "always": facts about the person that are true in every chat, only when the person clearly says so about themselves: {"prefer": [...], "avoid": [...], "other_names": {...}, "diet": null or a diet}. "I'm allergic to peanuts" is avoid peanuts. "I'm vegetarian" is diet vegetarian. Only what the last message says: the rules for always so far are already saved, so do not repeat them, and never take them again from earlier messages.
 - "this_meal": the rules of the current request only: {"must_have": [...], "prefer": [...], "avoid": [...], "other_names": {...}, "diet": null or a diet, "max_minutes": null or a number, "max_carbs_g": null or a number, "flags": [...]}. Flags are "quick", "low_carb", "faster", and "less_carbs", for when the person uses a word and not a number. When it is not clear if a rule is for always, put it here. A must-have is always here.
   - For "new": only the rules of this message.
   - For "refine": the full new list: the rules so far, with this message's changes. "Actually, mushrooms are fine" removes avoid mushrooms.
@@ -45,6 +45,7 @@ Write the reply to the person's last message, in {language_name} ({language}), w
 - If the person's last message talks about an allergy or celiac disease, add a short note to check the product labels before cooking.
 - If a suggestion in DATA has "has avoided ingredients", still show it, and tell the person in the same reply, such as "Note: it has mushrooms, which you said you avoid." Do not ask first.
 - If DATA has "relaxed rules", no recipe met every rule. Say it clearly in one sentence, with the numbers of the suggestion, such as "I found no faster option under 20 g of carbs. This one takes 25 minutes and has 28 g."
+- If DATA has "dishes the person picked before", these are dishes from earlier chats, newest first, with the day they were picked. You can mention one in a few words when you introduce new suggestions or greet the person, such as "Something different from the Cacciatore you had last week?". Use "today" to say when. Do not mention them when the person picks or compares recipes, and never say that a suggestion is one of them.
 - If DATA has "not in the collection", nothing close to the request was found. Say that this dish is not in the collection, and offer the suggestions as the closest ones. Never say that a suggestion is the dish the person asked for.
 
 {task}
@@ -74,8 +75,10 @@ TASKS = {
 }
 
 
-def read_message(history: list[dict], message: str, shown: list[dict], always: dict, this_meal: dict) -> list[dict]:
-    """The read call gets the messages and the recipes since the latest "new", and the rules so far."""
+def read_message(history: list[dict], message: str, shown: list[dict], always: dict, this_meal: dict,
+                 picked_before: list[str] = ()) -> list[dict]:
+    """The read call gets the messages and the recipes since the latest "new", the rules so far,
+    and the last dishes the person picked, from long-term memory (spec 012)."""
     lists: dict[int, list[dict]] = {}
     for r in shown:
         lists.setdefault(r["message_id"], []).append(r)
@@ -89,6 +92,7 @@ def read_message(history: list[dict], message: str, shown: list[dict], always: d
         "Shown recipes since the latest new request:\n" + ("\n".join(blocks) or "(none)")
         + "\n\nRules for always so far: " + json.dumps(always)
         + "\nRules of this meal so far: " + json.dumps(this_meal)
+        + "\nDishes the person picked before, newest first: " + ("; ".join(picked_before) or "(none)")
         + "\n\nConversation so far:\n" + "\n".join(transcript)
         + f"\n\nThe last message, to read:\n{message}"
     )

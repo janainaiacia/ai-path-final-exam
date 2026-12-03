@@ -59,6 +59,34 @@ export interface ChatResponse {
   cards: Card[] | null;
   compared: Compared[] | null;
   recipe: Recipe | null;
+  /** The rules of this meal after this message, such as "No mushrooms" (spec 012). */
+  meal_rules?: string[];
+  /** The ids of the long-term facts learned from this message. Insights marks them "new". */
+  learned?: number[];
+}
+
+/** One fact about the person in long-term memory (spec 012). */
+export interface Fact {
+  id: number;
+  kind: "language" | "prefer" | "avoid" | "diet";
+  value: string;
+  other_names: string[];
+  created_at: string;
+}
+
+/** One dish the person picked, from episodic memory. */
+export interface Pick {
+  recipe_id: number;
+  title: string;
+  picked_at: string;
+}
+
+/** What a new chat can still see. The same in every chat. */
+export interface LongTermMemory {
+  facts: Fact[];
+  picks: Pick[];
+  /** Procedural memory: the short rules in the code. */
+  rules: string[];
 }
 
 export interface SessionItem {
@@ -71,6 +99,8 @@ export interface SessionInfo {
   id: string;
   title: string | null;
   language: string | null;
+  /** The rules of this meal of this chat (spec 012). */
+  meal_rules?: string[];
 }
 
 export interface Message {
@@ -110,6 +140,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(detail, response.status);
   }
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
@@ -118,6 +149,11 @@ export const api = {
   sessions: () => call<SessionItem[]>("/sessions"),
   session: (id: string) => call<SessionInfo>(`/sessions/${id}`),
   messages: (id: string) => call<Message[]>(`/sessions/${id}/messages`),
+  memory: () => call<LongTermMemory>("/memory"),
+  /** The remove button on a badge: deletes that one fact. */
+  removeFact: (id: number) => call<void>(`/memory/facts/${id}`, { method: "DELETE" }),
+  /** "Clear preferences": every prefer, avoid, and diet. The picked dishes stay. */
+  clearPreferences: () => call<void>("/memory/facts", { method: "DELETE" }),
   /** recipeId is the card the person clicked. The API then picks it without reading the message. */
   chat: (sessionId: string, message: string, recipeId?: number) =>
     call<ChatResponse>("/chat", {

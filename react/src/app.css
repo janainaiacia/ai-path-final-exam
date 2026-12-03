@@ -235,6 +235,20 @@ a:hover { color: var(--indigo-dark); }
 .insight-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .plain-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
 .pill { padding: 2px 10px; border-radius: 999px; background: var(--indigo-light); color: var(--indigo-dark); font-size: 12px; }
+
+/* Spec 012: the memory groups in Insights. */
+.stack-4 { display: flex; flex-direction: column; gap: 4px; }
+.normal { font-weight: 400; }
+.text-button { min-height: 44px; padding: 0 4px; border: 0; background: transparent; color: var(--indigo); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.text-button:disabled { color: var(--muted); cursor: default; }
+.memory-group { display: flex; flex-direction: column; gap: 2px; padding-top: 4px; }
+.memory-group-name { margin: 0; font-size: 13px; font-weight: 600; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.badge { padding: 2px 10px; border-radius: 999px; font-size: 13px; }
+.fact { display: flex; align-items: center; justify-content: space-between; padding-left: 12px; border-radius: 10px; overflow-wrap: anywhere; }
+.fact-names { opacity: 0.8; }
+.fact-new { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--surface); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; }
+.fact-remove { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 40px; border: 0; background: transparent; color: inherit; cursor: pointer; }
 .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .metric { padding: 10px; border-radius: 10px; background: var(--page); }
 .metric-value { font-size: 15px; }

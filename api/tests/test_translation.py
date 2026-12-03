@@ -67,7 +67,7 @@ def test_a_missing_line_is_asked_from_the_other_model_with_the_whole_recipe():
     assert result["recipe"]["steps"] == ["Sazonar.", "Hornear."]
     assert result["translation"] == {"complete": True, "missing": ["steps 2"], "reused": False}
     assert (121648, "es") in table.rows
-    assert [s["name"] for s in result["steps"]][-2:] == ["write the reply", "translate the missing lines"]
+    assert [s["name"] for s in result["steps"]][-3:] == ["write the reply", "translate the missing lines", "save memory"]
 
 
 def test_when_the_fallback_translated_the_retry_asks_deepseek():

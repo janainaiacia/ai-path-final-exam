@@ -78,7 +78,7 @@ def test_compare_confirm_and_other_do_not_change_the_meal():
 def test_the_model_cannot_remove_a_rule_for_always():
     saved = {"prefer": ["spicy"], "avoid": ["peanuts"], "diet": "vegetarian"}
     merged = merge_always(saved, {"prefer": [], "avoid": ["Pork"], "diet": None})
-    assert merged == {"prefer": ["spicy"], "avoid": ["peanuts", "pork"], "other_names": {}, "diet": "vegetarian"}
+    assert merged == {"prefer": ["spicy"], "avoid": ["peanuts", "pork"], "other_names": {}, "diets": ["vegetarian"]}
 
 
 def test_the_search_gets_the_avoids_for_always_and_for_this_meal():

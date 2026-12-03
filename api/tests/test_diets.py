@@ -40,7 +40,7 @@ def test_a_diet_for_this_meal_works_too():
 
 def test_a_diet_that_is_not_on_my_list_is_not_kept():
     # For keto, the model writes the avoid words itself.
-    assert merge_always({}, {"diet": "keto"})["diet"] is None
+    assert merge_always({}, {"diet": "keto"})["diets"] == []
 
 
 # --- group names ---

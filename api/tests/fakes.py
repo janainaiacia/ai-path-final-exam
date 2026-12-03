@@ -109,10 +109,28 @@ class FakeTools:
         return [RECIPES[i] for i in ids if i in RECIPES]
 
 
-def graph_for(model, tools, saved: dict | None = None, translations=None):
-    """The graph with the estimate and translation tables in memory. `saved` holds estimate rows that already exist."""
+def graph_for(model, tools, saved: dict | None = None, translations=None, memory=None):
+    """The graph with the estimate, translation, and memory tables in memory. `saved` holds estimate rows that already exist.
+
+    A test turn can start with "always": those rules are put in long-term memory first, as if an
+    earlier chat had saved them, because "load memory" reads the rules for always from there (spec 012).
+    """
     from estimates import Estimator, MemoryEstimates
     from graph import build_graph
+    from memory import InMemoryMemory
     from translate import MemoryTranslations
 
-    return build_graph(model, tools, Estimator(model, tools, MemoryEstimates(saved)), translations or MemoryTranslations())
+    memory = memory or InMemoryMemory()
+    graph = build_graph(model, tools, Estimator(model, tools, MemoryEstimates(saved)), translations or MemoryTranslations(), memory)
+    return SeededGraph(graph, memory)
+
+
+class SeededGraph:
+    def __init__(self, graph, memory):
+        self.graph = graph
+        self.memory = memory
+
+    async def ainvoke(self, turn: dict) -> dict:
+        if turn.get("always"):
+            self.memory.seed(turn["always"])
+        return await self.graph.ainvoke(turn)
