@@ -1,10 +1,11 @@
-import type { Recipe } from "../api";
+import { pictureUrl, type Recipe } from "../api";
 import { words } from "../words";
 import { Check } from "./icons";
 
 /**
  * Spec 011: the full recipe after a pick, in the person's language. Every number is estimated by AI.
  * The split of prep and cook shows only when it was kept (spec 009). Notes show only when there are notes.
+ * The picture of the dish (spec 013) sits beside the title. A recipe without a picture shows the title alone.
  */
 export function FullRecipe({ recipe }: { recipe: Recipe }) {
   const w = words(recipe.language);
@@ -16,21 +17,27 @@ export function FullRecipe({ recipe }: { recipe: Recipe }) {
         {e && <span className="mono small">{e.total_minutes} min · {e.servings} {w.servings.toLowerCase()}</span>}
       </div>
       <div className="recipe-body">
-        <div className="recipe-head">
-          <h2 className="recipe-title">{recipe.title}</h2>
-          {e ? (
-            <>
-              <div className="chips">
-                <TimeChip name={w.total} value={`${e.total_minutes} min`} />
-                {e.prep_minutes !== null && <TimeChip name={w.prep} value={`${e.prep_minutes} min`} />}
-                {e.cook_minutes !== null && <TimeChip name={w.cook} value={`${e.cook_minutes} min`} />}
-                <TimeChip name={w.servings} value={String(e.servings)} />
-              </div>
-              <span className="small muted">{w.estimated}. {w.totalNote}</span>
-            </>
-          ) : (
-            <span className="small muted">{w.notAvailable}</span>
+        <div className="recipe-top">
+          {recipe.image && (
+            <img className="recipe-picture" src={pictureUrl(recipe.image)} width={512} height={512}
+              alt={w.picture.replace("{title}", recipe.title)} />
           )}
+          <div className="recipe-head">
+            <h2 className="recipe-title">{recipe.title}</h2>
+            {e ? (
+              <>
+                <div className="chips">
+                  <TimeChip name={w.total} value={`${e.total_minutes} min`} />
+                  {e.prep_minutes !== null && <TimeChip name={w.prep} value={`${e.prep_minutes} min`} />}
+                  {e.cook_minutes !== null && <TimeChip name={w.cook} value={`${e.cook_minutes} min`} />}
+                  <TimeChip name={w.servings} value={String(e.servings)} />
+                </div>
+                <span className="small muted">{w.estimated}. {w.totalNote}</span>
+              </>
+            ) : (
+              <span className="small muted">{w.notAvailable}</span>
+            )}
+          </div>
         </div>
 
         {e && (

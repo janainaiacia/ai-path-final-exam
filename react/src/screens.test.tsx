@@ -68,6 +68,17 @@ describe("the full recipe", () => {
     expect(screen.getByText("Can also use thighs.")).toBeTruthy();
   });
 
+  it("shows the picture of the dish beside the title, in the person's language (spec 013)", () => {
+    render(<FullRecipe recipe={{ ...RECIPE, image: "/recipes/872224/image" }} />);
+    const picture = screen.getByRole("img", { name: "Imagen de Lasaña de calabacín en sartén generada por IA" });
+    expect(picture.getAttribute("src")).toBe("/api/recipes/872224/image");
+  });
+
+  it("shows no picture and no empty box when the recipe has no picture", () => {
+    render(<FullRecipe recipe={RECIPE} />);
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
   it("says that time and nutrition are not available when there is no estimate", () => {
     render(<FullRecipe recipe={{ ...RECIPE, language: "pt", estimate: null }} />);
     expect(screen.getByText("Tempo e nutrição não estão disponíveis.")).toBeTruthy();

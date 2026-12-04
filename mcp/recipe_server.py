@@ -40,6 +40,8 @@ class Recipe(BaseModel):
     id: int
     title: str
     ingredients: list[str]
+    ingredient_names: list[str]
+    """The short names from the NER column, such as "rice", without amounts."""
     steps: list[str]
     notes: list[str]
 
@@ -84,7 +86,7 @@ def build_server(connect: Connect, embed: Embed) -> MCPServer:
 
     @mcp.tool()
     def get_recipes(ids: list[int]) -> list[Recipe]:
-        """Read full recipes: title, ingredients, steps, and notes.
+        """Read full recipes: title, ingredients, ingredient names, steps, and notes.
 
         Args:
             ids: One or more recipe ids. The recipes come back in the same order.
@@ -93,10 +95,11 @@ def build_server(connect: Connect, embed: Embed) -> MCPServer:
         wanted = list(dict.fromkeys(ids))  # without repeated ids, in the same order
         with connect() as conn:
             rows = conn.execute(
-                "SELECT id, title, ingredients, steps, notes FROM recipes WHERE id = ANY(%s::bigint[])",
+                "SELECT id, title, ingredients, ner, steps, notes FROM recipes WHERE id = ANY(%s::bigint[])",
                 (wanted,),
             ).fetchall()
-        by_id = {row[0]: Recipe(id=row[0], title=row[1], ingredients=row[2], steps=row[3], notes=row[4]) for row in rows}
+        by_id = {row[0]: Recipe(id=row[0], title=row[1], ingredients=row[2], ingredient_names=row[3], steps=row[4],
+                                notes=row[5]) for row in rows}
         return [by_id[i] for i in wanted if i in by_id]
 
     return mcp

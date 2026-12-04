@@ -188,7 +188,12 @@ a:hover { color: var(--indigo-dark); }
 }
 .recipe-eyebrow { display: inline-flex; align-items: center; gap: 8px; letter-spacing: 0.16em; }
 .recipe-body { padding: 20px; display: flex; flex-direction: column; gap: 22px; }
-.recipe-head { display: flex; flex-direction: column; gap: 12px; }
+.recipe-top { display: flex; flex-wrap: wrap; gap: 20px; }
+.recipe-picture {
+  flex: 1 1 200px; max-width: 280px; height: auto; aspect-ratio: 1; object-fit: cover;
+  border-radius: 12px; background: var(--orange-light);
+}
+.recipe-head { flex: 2 1 280px; display: flex; flex-direction: column; gap: 12px; }
 .recipe-title { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.25; }
 .time-chip { display: inline-flex; gap: 6px; padding: 4px 10px; border-radius: 8px; background: var(--chip); font-size: 13px; }
 .nutrition { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }

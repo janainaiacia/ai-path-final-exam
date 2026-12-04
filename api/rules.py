@@ -6,6 +6,8 @@
 - Word flags become numbers, so the code can compare numbers.
 """
 
+import re
+
 from diets import DIETS, groups_of, words_of_groups
 
 LOW_CARB_MAX_G = 20  # one serving
@@ -134,6 +136,42 @@ def avoid_list(always: dict, this_meal: dict) -> list[str]:
         if diet:
             out += words_of_groups(DIETS[diet])
     return words(out)
+
+
+def left_out_of_request(always: dict, this_meal: dict, request: list[str]) -> list[dict]:
+    """The foods the request names that a diet or an avoid leaves out (spec 008).
+
+    "chicken milanesa" for a vegetarian gives [{"food": "chicken", "rule": "vegetarian diet"}].
+    The search still leaves the food out. This only lets the reply say why, instead of saying
+    that the dish is not in the collection. A food counts only as a whole word, with its plural,
+    so "graham crackers" does not name ham, and "eggplant" does not name egg.
+    """
+    always, meal = clean_always(always), clean_this_meal(this_meal)
+    text = " ".join(r for r in request if isinstance(r, str)).lower()
+    names = {**meal["other_names"], **always["other_names"]}
+    rules: list[tuple[str, list[str]]] = []
+    for word in always["avoid"] + meal["avoid"]:
+        rules.append((f"avoid {word}", words_of_groups(groups_of(word)) or [word, *names.get(word, [])]))
+    for diet in [*always["diets"], meal["diet"]]:
+        if diet:
+            rules.append((f"{diet} diet", words_of_groups(DIETS[diet])))
+    out: list[dict] = []
+    for rule, foods in rules:
+        for food in foods:
+            if _names_food(text, food) and food not in [o["food"] for o in out]:
+                out.append({"food": food, "rule": rule})
+    return out
+
+
+def _names_food(text: str, food: str) -> bool:
+    stem = food.lower().strip()
+    if not stem:
+        return False
+    if stem.endswith("y") and len(stem) > 2 and stem[-2] not in "aeiou":
+        pattern = re.escape(stem[:-1]) + r"(y|ies)"
+    else:
+        pattern = re.escape(stem) + r"(s|es)?"
+    return re.search(r"\b" + pattern + r"\b", text) is not None
 
 
 def said_avoids(always: dict, this_meal: dict) -> list[str]:

@@ -39,5 +39,11 @@ def test_the_ingredient_names_count_too():
     assert found_in(["mushrooms"], recipe_text(["mushrooms"], ["1 c. sliced fungi"])) == ["mushrooms"]
 
 
+def test_the_title_counts_too():
+    # "Chicken For 6" lists only "6 boneless breasts": the chicken is only in the title.
+    text = recipe_text(["boneless breasts", "butter"], ["6 boneless breasts"], "Chicken For 6")
+    assert found_in(["chicken"], text) == ["chicken"]
+
+
 def test_a_recipe_without_the_food_is_kept():
     assert found_in(["mushrooms", "nuts"], text("2 chicken breasts", "1 c. rice")) == []

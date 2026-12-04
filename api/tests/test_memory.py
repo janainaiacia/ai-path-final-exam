@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 import prompts
 from chat_api import create_app
-from fakes import RECIPES, FakeModel, FakeTools, graph_for
+from fakes import RECIPES, FakeImages, FakeModel, FakeTools, graph_for
 from memory import InMemoryMemory, always_from, facts_from, summary
 from rules import avoid_list, describe_meal
 
@@ -215,7 +215,7 @@ def client_for(db_url):
         async def connect():
             return await psycopg.AsyncConnection.connect(db_url, autocommit=True)
 
-        return TestClient(create_app(connect, FakeModel(*labels), FakeTools()))
+        return TestClient(create_app(connect, FakeModel(*labels), FakeTools(), FakeImages()))
 
     return make
 

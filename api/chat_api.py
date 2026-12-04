@@ -10,13 +10,14 @@ from datetime import datetime
 from uuid import UUID
 
 import psycopg
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from estimates import Estimator, PostgresEstimates
 from graph import build_graph
 from llm import ChatModel, OpenRouterChat
 from memory import PROCEDURAL, Memory, PostgresMemory
+from pictures import ImageModel, OpenRouterImages, PostgresPictures, address
 from recipe_tools import McpRecipeTools, RecipeTools
 from rules import describe_meal
 from store import Connect, Store
@@ -85,6 +86,8 @@ class Recipe(BaseModel):
     notes: list[str]
     estimate: Estimate | None = None
     language: str = "en"
+    image: str | None = None
+    """Where the picture of the dish is, such as /recipes/123/image (spec 013). Empty when it has no picture."""
 
 
 class Step(BaseModel):
@@ -177,12 +180,14 @@ class Message(BaseModel):
     """For a compare: the recipes side by side again."""
 
 
-def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, memory: Memory | None = None) -> FastAPI:
+def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: ImageModel,
+               memory: Memory | None = None) -> FastAPI:
     store = Store(connect)
     estimator = Estimator(model, tools, PostgresEstimates(connect))
     translations = PostgresTranslations(connect)
     memory = memory or PostgresMemory(connect)
-    graph = build_graph(model, tools, estimator, translations, memory)
+    saved_pictures = PostgresPictures(connect)
+    graph = build_graph(model, tools, estimator, translations, memory, images, saved_pictures)
     app = FastAPI(title="TastyAI chat API")
 
     @app.post("/sessions", status_code=201)
@@ -265,6 +270,15 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, memory: M
         """"Clear preferences": deletes every prefer, avoid, and diet. The picked dishes and the chats stay."""
         await memory.clear()
 
+    @app.get("/recipes/{recipe_id}/image", responses={200: {"content": {"image/webp": {}}}},
+             response_class=Response)
+    async def recipe_image(recipe_id: int) -> Response:
+        """The picture of a picked dish, as WebP (spec 013). 404 when the recipe has no picture yet."""
+        data = await saved_pictures.read(recipe_id)
+        if data is None:
+            raise HTTPException(404, "This recipe has no picture.")
+        return Response(data, media_type="image/webp")
+
     @app.get("/sessions/{session_id}/messages")
     async def messages(session_id: UUID) -> list[Message]:
         """The messages of one chat in order. Each reply brings the cards it showed."""
@@ -276,8 +290,8 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, memory: M
     async def _with_picks_and_compares(found: list[dict], session_id: UUID) -> list[dict]:
         """An old chat shows its picks and compares again, from what is already saved (spec 011, Changes).
 
-        No model runs: the recipe text comes from get_recipes, and the estimate and the translation
-        from their tables. A recipe with no saved translation shows in English.
+        No model runs: the recipe text comes from get_recipes, and the estimate, the translation, and
+        the picture from their tables. A recipe with no saved translation shows in English.
         """
         picked = list(dict.fromkeys(m["recipe_id"] for m in found if m["recipe_id"]))
         compared = [i for m in found for i in m["compared_ids"]]
@@ -291,13 +305,15 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, memory: M
             log.exception("get_recipes failed while opening session %s", session_id)
             recipes = {}
         estimates = await estimator.saved([*picked, *compared])
+        with_picture = await saved_pictures.saved_ids(picked)
         titles = {c["id"]: c["title"] for m in found for c in m["cards"]}
         out = []
         for m in found:
             item = dict(m)
             recipe = recipes.get(m["recipe_id"])
             if recipe:
-                item["recipe"] = {**recipe, "estimate": estimates.get(recipe["id"]), "language": "en"}
+                item["recipe"] = {**recipe, "estimate": estimates.get(recipe["id"]), "language": "en",
+                                  "image": address(recipe["id"]) if recipe["id"] in with_picture else None}
                 translated = await translations.read(recipe["id"], language) if language and language != "en" else None
                 if translated:
                     item["recipe"] |= {**translated, "language": language}
@@ -328,4 +344,5 @@ def create_app_from_env() -> FastAPI:
         connect,
         OpenRouterChat(os.environ["OPENROUTER_API_KEY"]),
         McpRecipeTools(os.environ.get("MCP_URL", "http://mcp:8000/mcp")),
+        OpenRouterImages(os.environ["OPENROUTER_API_KEY"]),
     )

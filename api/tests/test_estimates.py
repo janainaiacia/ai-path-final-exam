@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from chat_api import create_app
 from estimates import Estimator, MemoryEstimates, PostgresEstimates, parse
-from fakes import ESTIMATES, RECIPES, FakeModel, FakeTools, estimate
+from fakes import ESTIMATES, RECIPES, FakeImages, FakeModel, FakeTools, estimate
 
 
 def item(**changes):
@@ -99,7 +99,7 @@ def client(db_url):
 
     def make(*labels, estimates=None):
         model = FakeModel(*labels, estimates=estimates)
-        return TestClient(create_app(connect, model, FakeTools())), model
+        return TestClient(create_app(connect, model, FakeTools(), FakeImages())), model
 
     return make
 

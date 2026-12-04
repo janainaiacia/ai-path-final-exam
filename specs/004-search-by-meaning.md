@@ -31,9 +31,9 @@ The exam asks for semantic search. A person can ask for "quick Italian chicken" 
 - The filters do not apply to the title lookup. When the person names a recipe, they are asking for it, so it comes first, even when it has an avoided ingredient, does not have a must-have ingredient, or was already shown. For example, "show me the Chicken Cacciatore again" returns it, even if it has mushrooms and the person avoids mushrooms.
 - When the named recipe has an avoided ingredient, the result says which one, such as "mushrooms". Then the caller can tell the person, instead of giving them that food without a word.
 - The other places still use all the filters.
-- An avoided ingredient, such as `mushrooms`, leaves out every recipe that has it. The search looks in the ingredient names (the NER column) and in the ingredient lines, in small letters, and it finds singular and plural: "mushroom" and "mushrooms". If an avoided word is inside a longer name, such as "cream of mushroom soup", the recipe is also left out. The word also counts when it is inside a longer word: `nuts` leaves out "walnuts" and "peanuts", and `milk` leaves out "buttermilk". The cost is that `egg` also leaves out "eggplant". I accept that: the person can lose a recipe, but never gets the food they avoid. A plural avoided word is changed to the singular first, so "berries" looks for "berry", and "tomatoes" looks for "tomato". Then "tomato" also finds "tomatoes". This filter is in code. It is not in the search words, because the meaning of "no mushrooms" is very close to "mushrooms".
-- A must-have ingredient uses the same matching as an avoided ingredient: the ingredient names and the ingredient lines, singular and plural, and inside a longer name.
-- Unit tests check the avoid filter: singular, plural, a longer name ("cream of mushroom soup"), and a word inside a word ("walnuts").
+- An avoided ingredient, such as `mushrooms`, leaves out every recipe that has it. The search looks in the title, the ingredient names (the NER column), and the ingredient lines, in small letters, and it finds singular and plural: "mushroom" and "mushrooms". If an avoided word is inside a longer name, such as "cream of mushroom soup", the recipe is also left out. The word also counts when it is inside a longer word: `nuts` leaves out "walnuts" and "peanuts", and `milk` leaves out "buttermilk". The cost is that `egg` also leaves out "eggplant". I accept that: the person can lose a recipe, but never gets the food they avoid. A plural avoided word is changed to the singular first, so "berries" looks for "berry", and "tomatoes" looks for "tomato". Then "tomato" also finds "tomatoes". This filter is in code. It is not in the search words, because the meaning of "no mushrooms" is very close to "mushrooms".
+- A must-have ingredient uses the same matching as an avoided ingredient: the title, the ingredient names, and the ingredient lines, singular and plural, and inside a longer name.
+- Unit tests check the avoid filter: singular, plural, a longer name ("cream of mushroom soup"), a word inside a word ("walnuts"), and a food that is only in the title ("Chicken For 6").
 - The recipes I retrieve are real rows from the database, with title, ingredients, and steps.
 - The query is embedded with the same model, `openai/text-embedding-3-small`.
 - I do not compute the recipe embeddings again.
@@ -47,6 +47,12 @@ The exam asks for semantic search. A person can ask for "quick Italian chicken" 
 - First I look for the title. When the person names a dish, such as "Chicken Cacciatore", the search by meaning usually finds it, but not always: a dish with a very close meaning can come first. The title lookup makes sure the named recipe comes first.
 - The title lookup uses similar text, not an exact match. An exact match fails on small differences: "chicken enchilada" and "Chicken Enchiladas" (singular and plural), "cacciatore chicken" (word order), and "chiken" (a typo). `pg_trgm` handles these, it is a common Postgres tool, and it needs only one extension and one index.
 - A few queries are enough to prove the search.
+
+## Changes
+
+### 2026-12-03 — the filters also read the title
+
+Before this change, the avoid and must-have filters looked only in the ingredient names and the ingredient lines. Some recipes do not list their main food there. "Chicken For 6" lists "6 boneless breasts", and "Chicken Magnifico" lists no chicken at all. So a vegetarian search still returned them. Now the filters also read the title. A title can leave out a good recipe, such as a vegetarian "Mock Chicken", but that is the safe side, like "eggplant" for `egg`.
 
 ## Not in this step
 

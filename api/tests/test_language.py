@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chat_api import create_app
-from fakes import FakeModel, FakeTools, graph_for
+from fakes import FakeImages, FakeModel, FakeTools, graph_for
 from language import detect, next_language
 
 
@@ -110,7 +110,7 @@ def client(db_url):
         return await psycopg.AsyncConnection.connect(db_url, autocommit=True)
 
     def make(*labels, replies=()):
-        return TestClient(create_app(connect, FakeModel(*labels, replies=replies), FakeTools()))
+        return TestClient(create_app(connect, FakeModel(*labels, replies=replies), FakeTools(), FakeImages()))
 
     return make
 

@@ -146,6 +146,7 @@ Each decision says:
 - **Why:** for an avoided food, the safe side is to lose a recipe, not to give the person the food. The cost is that "egg" also finds "eggplant".
 - **Not chosen:** putting "no mushrooms" in the search words. Its meaning is very close to "mushrooms".
 - **Spec:** 004
+- **Replaced in the step 013 follow-up:** the filters also read the title. See "The filters also read the title".
 
 ### "Close enough" is a similarity score of 0.4
 
@@ -466,3 +467,80 @@ Each decision says:
 - **Decision:** the button asks "Clear every avoid, diet, and prefer?" before it deletes them. The remove button on one badge does not ask.
 - **Why:** one click could delete an allergy, and the person might not notice. One badge is easy to see and to say again.
 - **Spec:** 012
+
+## Step 013 — The picture of the dish
+
+### One picture for each recipe id, in its own table
+
+- **Decision:** the first pick of a recipe makes its picture, and `recipe_images` keeps one row for each recipe id. A later pick, in any chat, reuses it.
+- **Why:** the picture of a recipe does not change, so a second picture would only cost more. Like the translations, only picked recipes get a row, and the `recipes` table stays with the loader (spec 005).
+- **Not chosen:** a new column on `recipes`. Two services would write the same table.
+- **Spec:** 013
+
+### The prompt comes only from the recipe data
+
+- **Decision:** a fixed English template with the title and the first 5 ingredient lines. No text from the person goes into it, and no steps.
+- **Why:** a title alone, such as "Grandma's Casserole", often gives the wrong dish. The steps say how to cook, not how the dish looks. A message from the person could try to make the picture show something else.
+- **Not chosen:** the whole recipe, or the short ingredient names. The names are not in `get_recipes`, and adding them would change the MCP tool.
+- **Spec:** 013
+- **Replaced in the step 013 follow-up:** the prompt uses the short ingredient names. See "The picture prompt uses the ingredient names".
+
+### The OpenRouter Images API, with the picture inside the answer
+
+- **Decision:** the API calls `POST /api/v1/images` with `aspect_ratio` "1:1" and `response_format` "b64_json". It makes the picture smaller itself, to at most 512×512 WebP, and saves the bytes.
+- **Why:** this model is not served by chat completions, and it takes no size in pixels. A link to the picture stops working after a day.
+- **Not chosen:** saving the link, or saving the picture as base64 text.
+- **Spec:** 013
+
+### The picture runs before the reply
+
+- **Decision:** "make the picture" sits between "open the recipe" and the reply.
+- **Why:** before the reply, the recipe is still in English, and the prompt needs the English title and lines.
+- **Not chosen:** after the reply. The reply replaces the recipe with its translation.
+- **Spec:** 013
+
+### A failed picture does not stop the reply
+
+- **Decision:** if the image model fails, the recipe shows without a picture, nothing is saved, and the next pick tries again.
+- **Why:** the picture is nice to have. The recipe and the reply are what the person asked for.
+- **Not chosen:** letting the error stop the turn. The whole reply would be lost.
+- **Spec:** 013
+
+## Step 013 follow-up — search fixes
+
+### The filters also read the title
+
+- **Decision:** the avoid and must-have filters look in the title, the ingredient names, and the ingredient lines.
+- **Why:** some recipes do not list their main food. "Chicken For 6" lists only "6 boneless breasts", so a vegetarian search returned it.
+- **Not chosen:** only the ingredients. It is not safe for a diet or an allergy.
+- **Spec:** 004, replaces "Avoid and must-have use word matching, also inside a longer word" (004)
+
+### "A recipe" is not a number
+
+- **Decision:** the read call sets `count` only when the person writes a number. "A recipe" gives the default 3.
+- **Why:** "give me a recipe of chicken milanesa" showed one card, and the person had no options to choose from.
+- **Not chosen:** a code rule that ignores a count of 1. "Just one recipe" is a real request.
+- **Spec:** 007
+
+### The reply says when a rule left out the food the person asked for
+
+- **Decision:** the code finds a food in the request words that a diet or an avoid leaves out, such as chicken for a vegetarian, and the reply says it first: "You follow a vegetarian diet, so I left out chicken."
+- **Why:** before, the reply said "I don't have chicken milanesa", but the collection has many. The person could not know that their own diet was the reason.
+- **Not chosen:** relaxing the diet for a dish the person names. A diet is never relaxed (spec 008).
+- **Spec:** 008
+
+### The picture prompt uses the ingredient names
+
+- **Decision:** the prompt has the title and the first 5 short ingredient names, such as "rice, butter, onion", and asks for "the finished, cooked dish". `get_recipes` also returns the names.
+- **Why:** the model drew the ingredient lines as they are: "1 can Fri chik" became a can with a label, and "2 Tbsp. butter" a raw cube of butter.
+- **Not chosen:** the ingredient lines. Adding one field to `get_recipes` is a small change.
+- **Spec:** 013, replaces "The prompt comes only from the recipe data" (013)
+- **Replaced later in the same follow-up:** the chat model describes the dish first, and the names are only the backup. See "A chat model describes the dish before the picture".
+
+### A chat model describes the dish before the picture
+
+- **Decision:** a new step, "describe the dish", asks the chat model, with no reasoning, for one English sentence about how the finished dish looks. It reads the English title, ingredients, and steps. The image prompt is the title and that sentence. When the call fails or writes nothing, the ingredient names are used instead.
+- **Why:** the image model only draws the words it gets. With "eggs" in the names it drew an egg yolk on a milanesa, but the eggs were for the breading. The chat model reads the steps and knows what is a filling, a coating, or a topping. It runs only once for each recipe, like the picture, and costs about $0.0002.
+- **Not chosen:** an image model that reads the whole recipe itself, such as `openai/gpt-image-2`. It costs several times more for each picture.
+- **Spec:** 013, replaces "The picture prompt uses the ingredient names" (013)
+

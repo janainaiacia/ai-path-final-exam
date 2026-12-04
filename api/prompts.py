@@ -17,7 +17,7 @@ Answer only with a JSON object with these fields:
 - "search_words": for new and refine, the words to search the recipe collection, in English, for the whole current request, such as "low carb Italian dinner". Use the English dish name: "Pollo Cacciatore" is "chicken cacciatore". Do not put avoided ingredients here. Use "" for other kinds.
 - "dish_name": the English name of one specific dish that the person asks for by its name, such as "chicken cacciatore" for "Quiero el Pollo Cacciatore". This includes a dish they picked before, such as "the Cacciatore from last week". Use "" when they describe a meal and do not name a dish, such as "something with chicken" or "a low carb Italian dinner".
 - "refers_to": the ids of the shown recipes the person means, as numbers. "The second one" is position 2 in the latest list. "The Cacciatore" is the shown recipe with that title. Use [] when they mean none.
-- "count": the number of recipes the person asked for, such as 5 in "give me 5 options", or null.
+- "count": the number of recipes the person asked for, only when they write a number, such as 5 in "give me 5 options" or 2 in "two more". "A recipe", "a dish", or "something" is not a number: use null.
 - "always": facts about the person that are true in every chat, only when the person clearly says so about themselves: {"prefer": [...], "avoid": [...], "other_names": {...}, "diet": null or a diet}. "I'm allergic to peanuts" is avoid peanuts. "I'm vegetarian" is diet vegetarian. Only what the last message says: the rules for always so far are already saved, so do not repeat them, and never take them again from earlier messages.
 - "this_meal": the rules of the current request only: {"must_have": [...], "prefer": [...], "avoid": [...], "other_names": {...}, "diet": null or a diet, "max_minutes": null or a number, "max_carbs_g": null or a number, "flags": [...]}. Flags are "quick", "low_carb", "faster", and "less_carbs", for when the person uses a word and not a number. When it is not clear if a rule is for always, put it here. A must-have is always here.
   - For "new": only the rules of this message.
@@ -46,6 +46,7 @@ Write the reply to the person's last message, in {language_name} ({language}), w
 - If a suggestion in DATA has "has avoided ingredients", still show it, and tell the person in the same reply, such as "Note: it has mushrooms, which you said you avoid." Do not ask first.
 - If DATA has "relaxed rules", no recipe met every rule. Say it clearly in one sentence, with the numbers of the suggestion, such as "I found no faster option under 20 g of carbs. This one takes 25 minutes and has 28 g."
 - If DATA has "dishes the person picked before", these are dishes from earlier chats, newest first, with the day they were picked. You can mention one in a few words when you introduce new suggestions or greet the person, such as "Something different from the Cacciatore you had last week?". Use "today" to say when. Do not mention them when the person picks or compares recipes, and never say that a suggestion is one of them.
+- If DATA has "the request has foods the rules leave out", the person asked for a food that their diet or an avoid does not allow, and the search left it out. Start with one sentence that says so, such as "You follow a vegetarian diet, so I left out chicken." Then offer the suggestions as other ideas. Never say that the dish is not in the collection.
 - If DATA has "not in the collection", nothing close to the request was found. Say that this dish is not in the collection, and offer the suggestions as the closest ones. Never say that a suggestion is the dish the person asked for.
 
 {task}
@@ -217,4 +218,20 @@ def agent(request: dict) -> list[dict]:
     return [
         {"role": "system", "content": AGENT},
         {"role": "user", "content": json.dumps(request, ensure_ascii=False, indent=1)},
+    ]
+
+
+DESCRIBE_DISH = """You describe how a finished dish looks, for a food photographer. You get one recipe: its title, ingredients, and steps.
+
+Read the steps to see what happens to each ingredient: what is mixed in, what is a filling, a coating, a sauce, or a topping, and how the dish is cooked. An ingredient that goes into a batter, a breading, or a filling is not seen on its own.
+
+Answer with one English sentence of at most 40 words about what the plate looks like: the main food, its shape, color, and texture, and what is on top or inside. Do not write amounts, cans, packages, brands, or instructions. Answer only with the sentence."""
+
+
+def describe_dish(recipe: dict) -> list[dict]:
+    """Only the recipe data, never the person's message (spec 013)."""
+    data = {"title": recipe["title"], "ingredients": recipe.get("ingredients", []), "steps": recipe.get("steps", [])}
+    return [
+        {"role": "system", "content": DESCRIBE_DISH},
+        {"role": "user", "content": json.dumps(data, ensure_ascii=False, indent=1)},
     ]

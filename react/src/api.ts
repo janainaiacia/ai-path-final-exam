@@ -48,6 +48,8 @@ export interface Recipe {
   notes: string[];
   estimate: Estimate | null;
   language: string;
+  /** Where the picture of the dish is, such as /recipes/123/image (spec 013). Empty when it has none. */
+  image?: string | null;
 }
 
 export interface ChatResponse {
@@ -117,6 +119,11 @@ export interface Message {
 }
 
 const BASE = "/api";
+
+/** The address the browser loads a picture from, such as /api/recipes/123/image. */
+export function pictureUrl(path: string): string {
+  return BASE + path;
+}
 
 /** An error answer from the API. The status tells, for example, that a chat no longer exists (404). */
 export class ApiError extends Error {

@@ -7,12 +7,16 @@ import prompts
 from llm import Answer, ToolAnswer, ToolCall
 
 RECIPES = {
-    4280: {"id": 4280, "title": "Chicken Cacciatore", "ingredients": ["1 chicken"], "steps": ["Cook."], "notes": []},
+    4280: {"id": 4280, "title": "Chicken Cacciatore", "ingredients": ["1 chicken"], "ingredient_names": ["chicken"],
+           "steps": ["Cook."], "notes": []},
     121648: {"id": 121648, "title": "Simple Chicken Cacciatore", "ingredients": ["2 chicken breasts"],
-             "steps": ["Season.", "Bake."], "notes": ["Can also use thighs."]},
-    384224: {"id": 384224, "title": "Carl'S Chicken Cacciatore", "ingredients": ["1 chicken"], "steps": ["Stew."], "notes": []},
-    7: {"id": 7, "title": "Lemon Chicken", "ingredients": ["1 lemon"], "steps": ["Roast."], "notes": []},
-    8: {"id": 8, "title": "Rice Chicken", "ingredients": ["1 c. rice"], "steps": ["Boil."], "notes": []},
+             "ingredient_names": ["chicken breasts"], "steps": ["Season.", "Bake."], "notes": ["Can also use thighs."]},
+    384224: {"id": 384224, "title": "Carl'S Chicken Cacciatore", "ingredients": ["1 chicken"], "ingredient_names": ["chicken"],
+             "steps": ["Stew."], "notes": []},
+    7: {"id": 7, "title": "Lemon Chicken", "ingredients": ["1 lemon"], "ingredient_names": ["lemon"], "steps": ["Roast."],
+        "notes": []},
+    8: {"id": 8, "title": "Rice Chicken", "ingredients": ["1 c. rice"], "ingredient_names": ["rice"], "steps": ["Boil."],
+        "notes": []},
 }
 
 
@@ -31,6 +35,7 @@ ESTIMATES = {
 }
 
 
+DEFAULT_DESCRIPTION = "A golden chicken breast in a red tomato sauce, with herbs on top."
 DEFAULT_REPLY = {"message": "Here you go.", "quick_replies": ["Something faster?", "The second one"]}
 
 
@@ -43,9 +48,10 @@ class FakeModel:
       DATA the reply call got, so a test can translate the ids it sees.
     - the missing lines: the next item of `retries`.
     - the recipe agent: the next step of `agent`.
+    - describe the dish: the next item of `descriptions`, or DEFAULT_DESCRIPTION. An exception item is raised.
     """
 
-    def __init__(self, *labels: dict, agent=(), estimates=None, replies=(), retries=(), name="fake"):
+    def __init__(self, *labels: dict, agent=(), estimates=None, replies=(), retries=(), descriptions=(), name="fake"):
         self.labels = list(labels)
         self.agent_steps = list(agent)
         self.estimates = ESTIMATES if estimates is None else estimates
@@ -56,6 +62,8 @@ class FakeModel:
         self.estimate_calls = []
         self.agent_calls = []
         self.retry_calls = []
+        self.descriptions = list(descriptions)
+        self.describe_calls = []
         self._ids = count(1)
 
     async def complete(self, messages, temperature, json_mode=False, think=True, model=None, **kwargs):
@@ -66,6 +74,13 @@ class FakeModel:
             self.estimate_calls.append(ids)
             rows = [{"id": i, **self.estimates[i]} for i in ids if i in self.estimates]
             return Answer(json.dumps({"recipes": rows}), tokens=80, model=self.name, cost=0.0001)
+        if system == prompts.DESCRIBE_DISH:
+            self.describe_calls.append({"temperature": temperature, "think": think,
+                                        "recipe": json.loads(messages[1]["content"])})
+            item = self.descriptions.pop(0) if self.descriptions else DEFAULT_DESCRIPTION
+            if isinstance(item, Exception):
+                raise item
+            return Answer(item, tokens=30, model=self.name, cost=0.00005)
         if system.startswith("You translate recipe lines"):
             self.retry_calls.append({"model": model, "request": json.loads(messages[1]["content"])})
             return Answer(json.dumps(self.retries.pop(0) if self.retries else {}), tokens=40, model=model)
@@ -109,8 +124,36 @@ class FakeTools:
         return [RECIPES[i] for i in ids if i in RECIPES]
 
 
-def graph_for(model, tools, saved: dict | None = None, translations=None, memory=None):
-    """The graph with the estimate, translation, and memory tables in memory. `saved` holds estimate rows that already exist.
+def png(width=1024, height=1024) -> bytes:
+    """A real PNG picture, so the code can make it smaller."""
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), (200, 120, 60)).save(out, format="PNG")
+    return out.getvalue()
+
+
+class FakeImages:
+    """The image model. It answers with a plain PNG and keeps every prompt. fail=True raises instead."""
+
+    def __init__(self, fail=False, size=(1024, 1024)):
+        self.fail = fail
+        self.size = size
+        self.prompts = []
+
+    async def make(self, prompt):
+        from pictures import IMAGE_MODEL, MadePicture
+
+        self.prompts.append(prompt)
+        if self.fail:
+            raise RuntimeError("the image model is down")
+        return MadePicture(png(*self.size), IMAGE_MODEL, cost=0.004)
+
+
+def graph_for(model, tools, saved: dict | None = None, translations=None, memory=None, images=None, pictures=None):
+    """The graph with the estimate, translation, memory, and picture tables in memory. `saved` holds estimate rows that already exist.
 
     A test turn can start with "always": those rules are put in long-term memory first, as if an
     earlier chat had saved them, because "load memory" reads the rules for always from there (spec 012).
@@ -118,10 +161,12 @@ def graph_for(model, tools, saved: dict | None = None, translations=None, memory
     from estimates import Estimator, MemoryEstimates
     from graph import build_graph
     from memory import InMemoryMemory
+    from pictures import MemoryPictures
     from translate import MemoryTranslations
 
     memory = memory or InMemoryMemory()
-    graph = build_graph(model, tools, Estimator(model, tools, MemoryEstimates(saved)), translations or MemoryTranslations(), memory)
+    graph = build_graph(model, tools, Estimator(model, tools, MemoryEstimates(saved)), translations or MemoryTranslations(),
+                        memory, images or FakeImages(), MemoryPictures() if pictures is None else pictures)
     return SeededGraph(graph, memory)
 
 

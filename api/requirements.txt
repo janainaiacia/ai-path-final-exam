@@ -6,3 +6,4 @@ openai==3.52.0
 psycopg[binary]==3.2.6
 uvicorn==0.54.0
 lingua-language-detector==2.2.0
+pillow==13.0.0

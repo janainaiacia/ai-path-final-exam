@@ -1,7 +1,9 @@
 """Spec 008: diets, group names, and the other names of one food."""
 
+import json
+
 from common.ingredients import found_in, recipe_text
-from rules import avoid_list, merge_always, new_avoids, next_this_meal
+from rules import avoid_list, left_out_of_request, merge_always, new_avoids, next_this_meal
 from test_graph import run
 
 
@@ -126,3 +128,40 @@ def test_the_reply_gets_the_diet_apart_from_the_avoided_foods():
     data = json.loads(model.calls[-1]["messages"][0]["content"].split("DATA:\n", 1)[1])
     assert data["the search left out recipes with"] == ["peanuts"]
     assert data["every suggestion fits the diet"] == ["vegetarian"]
+
+
+VEGETARIAN = {"prefer": [], "avoid": [], "other_names": {}, "diets": ["vegetarian"]}
+
+
+def test_a_request_for_chicken_names_chicken_and_the_vegetarian_diet():
+    assert left_out_of_request(VEGETARIAN, {}, ["chicken milanesa", ""]) == [
+        {"food": "chicken", "rule": "vegetarian diet"}]
+
+
+def test_a_left_out_food_counts_only_as_a_whole_word_with_its_plural():
+    vegan = {"diets": ["vegan"]}
+    assert left_out_of_request(VEGETARIAN, {}, ["graham crackers pie"]) == []
+    assert left_out_of_request(vegan, {}, ["eggplant curry"]) == []
+    assert left_out_of_request(vegan, {}, ["scrambled eggs"]) == [{"food": "egg", "rule": "vegan diet"}]
+    assert left_out_of_request({"avoid": ["berries"]}, {}, ["strawberries"]) == []
+    assert left_out_of_request({"avoid": ["berry"]}, {}, ["mixed berries tart"]) == [{"food": "berry", "rule": "avoid berry"}]
+
+
+def test_an_avoid_of_this_meal_and_a_group_name_are_named_too():
+    meal = {"avoid": ["seafood"]}
+    assert left_out_of_request({}, meal, ["shrimp pasta"]) == [{"food": "shrimp", "rule": "avoid seafood"}]
+    assert left_out_of_request({}, {"avoid": ["mushrooms"]}, ["", "mushrooms"]) == [
+        {"food": "mushrooms", "rule": "avoid mushrooms"}]
+
+
+def test_nothing_is_named_when_the_request_has_no_left_out_food():
+    assert left_out_of_request(VEGETARIAN, {}, ["vegetarian lasagna"]) == []
+    assert left_out_of_request({}, {}, ["chicken milanesa"]) == []
+
+
+def test_the_reply_gets_the_food_the_diet_left_out():
+    label = {"kind": "new", "refers_to": [], "count": None, "search_words": "chicken milanesa", "dish_name": "",
+             "always": {}, "this_meal": {}}
+    result, model, _ = run(label, "give me a recipe of chicken milanesa", always=VEGETARIAN)
+    data = json.loads(model.calls[-1]["messages"][0]["content"].split("DATA:\n", 1)[1])
+    assert data["the request has foods the rules leave out"] == [{"food": "chicken", "rule": "vegetarian diet"}]

@@ -3,15 +3,17 @@
 load memory --> read the message --kind--> search (new, refine) --good enough--> estimate --> reply --> save memory
                                                                 --not enough--> recipe agent --> estimate
                                            compare               ------------------------------> reply
-                                           open recipe (confirm) ------------------------------>
+                                           open recipe (confirm) --> make the picture ---------->
                                            (other) ---------------------------------------------->
 
 Spec 009 added the recipe agent and the estimates. The first search is ordinary code. The
 agent runs only when the first search was not good enough.
 Spec 012 added long-term memory: the first node loads it, and the last node saves it.
+Spec 013 added the picture of the dish. It runs before the reply, while the recipe is still in English.
 """
 
 import json
+import logging
 import operator
 import time
 from typing import Annotated, TypedDict
@@ -21,15 +23,19 @@ from langgraph.graph import END, START, StateGraph
 import agent
 import language as lang
 import memory as mem
+import pictures
 import prompts
 import rules
 import translate
 from estimates import Estimator
 from llm import ChatModel
 from memory import Memory
+from pictures import ImageModel, PictureTable
 from recipe_tools import RecipeTools
 from steps import step as _step
 from translate import TranslationTable
+
+log = logging.getLogger("tastyai")
 
 KINDS = ("new", "refine", "compare", "confirm", "other")
 DEFAULT_COUNT = 3
@@ -101,7 +107,7 @@ class Turn(TypedDict, total=False):
 
 
 def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, translations: TranslationTable,
-                memory: Memory):
+                memory: Memory, images: ImageModel, saved_pictures: PictureTable):
     async def load_memory(turn: Turn) -> dict:
         """The saved facts become the rules for always, in every chat. Context stays with the chat."""
         started = time.perf_counter()
@@ -296,6 +302,42 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         picked = {"recipe_id": recipe["id"], "title": recipe["title"]}
         return {"recipe": recipe, "picked": picked, "steps": steps + estimate_steps}
 
+    async def make_picture(turn: Turn) -> dict:
+        """One picture for each recipe id (spec 013). A saved picture is reused, and the image model is not called.
+
+        First the chat model describes how the dish looks, then the image model draws it. Both get only
+        the recipe data, never the person's message. If the description fails, the ingredient names
+        are used. If the image model fails, the recipe shows without a picture, and the next pick tries again.
+        """
+        recipe = turn.get("recipe")
+        if not recipe:
+            return {"steps": []}
+        started = time.perf_counter()
+        if await saved_pictures.saved_ids([recipe["id"]]):
+            return {"recipe": {**recipe, "image": pictures.address(recipe["id"])},
+                    "steps": [_step("reuse the picture", "function", started)]}
+        steps = []
+        description = ""
+        try:
+            description, answer = await pictures.describe(model, recipe)
+            steps.append(_step("describe the dish", "model call", started, answer.tokens, answer.model, answer.cost))
+        except Exception:
+            # The picture is still made, from the ingredient names.
+            log.exception("the dish of recipe %s was not described", recipe["id"])
+            steps.append(_step("describe the dish", "model call", started))
+        started = time.perf_counter()
+        prompt = pictures.prompt_for(recipe, description)
+        # So I can see why a picture looks the way it does.
+        log.info("picture prompt for recipe %s: %s", recipe["id"], prompt)
+        try:
+            made = await images.make(prompt)
+            await saved_pictures.save(recipe["id"], pictures.shrink(made.data), made.model)
+        except Exception:
+            log.exception("the picture of recipe %s was not made", recipe["id"])
+            return {"steps": steps + [_step("make the picture", "model call", started, model=pictures.IMAGE_MODEL)]}
+        return {"recipe": {**recipe, "image": pictures.address(recipe["id"])},
+                "steps": steps + [_step("make the picture", "model call", started, model=made.model, cost=made.cost)]}
+
     async def reply(turn: Turn) -> dict:
         started = time.perf_counter()
         kind = turn["kind"]
@@ -372,6 +414,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
     graph.add_node("estimate", estimate)
     graph.add_node("compare", compare)
     graph.add_node("open the recipe", open_recipe)
+    graph.add_node("make the picture", make_picture)
     graph.add_node("reply", reply)
     graph.add_node("save memory", save_memory)
     graph.add_edge(START, "load memory")
@@ -386,7 +429,8 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         {"estimate": "estimate", "recipe agent": "recipe agent"},
     )
     graph.add_edge("recipe agent", "estimate")
-    for node in ("estimate", "compare", "open the recipe"):
+    graph.add_edge("open the recipe", "make the picture")
+    for node in ("estimate", "compare", "make the picture"):
         graph.add_edge(node, "reply")
     graph.add_edge("reply", "save memory")
     graph.add_edge("save memory", END)
@@ -447,6 +491,13 @@ def _search_data(turn: Turn) -> dict:
     diets = rules.said_diets(turn.get("always", {}), turn.get("this_meal", {}))
     if diets:
         data["every suggestion fits the diet"] = diets
+    # Spec 008: the person asked for a food that a rule leaves out, such as chicken for a vegetarian.
+    left_out = rules.left_out_of_request(
+        turn.get("always", {}), turn.get("this_meal", {}),
+        [turn.get("search_words", ""), turn.get("dish_name", ""), *turn.get("this_meal", {}).get("must_have", [])],
+    )
+    if left_out:
+        data["the request has foods the rules leave out"] = left_out
     limits = rules.active(turn.get("limits", {}))
     if limits:
         data["rules"] = [RULE_TEXT[rule].format(value) for rule, value in limits.items()]

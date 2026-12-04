@@ -86,6 +86,7 @@ def test_get_recipes_returns_full_recipes_in_the_same_order(db):
         "id": 1,
         "title": "Strawberry Pie",
         "ingredients": ["1 c. chicken"],
+        "ingredient_names": ["chicken"],
         "steps": ["Mix.", "Bake for 30 minutes."],
         "notes": ["Can also use blueberries."],
     }

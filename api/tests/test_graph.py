@@ -59,7 +59,7 @@ def test_compare_without_refers_to_uses_the_whole_latest_list():
 
 def test_confirm_opens_the_recipe_and_does_not_search():
     result, _, tools = run({"kind": "confirm", "refers_to": [121648], "count": None}, "the second one", SHOWN)
-    assert step_names(result) == ["load memory", "read the message", "get recipes", "estimate recipes", "write the reply", "save memory"]
+    assert step_names(result) == ["load memory", "read the message", "get recipes", "estimate recipes", "describe the dish", "make the picture", "write the reply", "save memory"]
     assert result["recipe"]["notes"] == ["Can also use thighs."]
     assert tools.searches == [] and tools.gets == [[121648]]
 

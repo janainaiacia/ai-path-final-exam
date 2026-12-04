@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chat_api import create_app
-from fakes import FakeModel, FakeTools
+from fakes import FakeImages, FakeModel, FakeTools
 from store import make_title
 
 
@@ -16,7 +16,7 @@ def client_for(db_url):
             return await psycopg.AsyncConnection.connect(db_url, autocommit=True)
 
         tools = FakeTools()
-        return TestClient(create_app(connect, FakeModel(*labels, agent=agent), tools)), tools
+        return TestClient(create_app(connect, FakeModel(*labels, agent=agent), tools, FakeImages())), tools
 
     return make
 
