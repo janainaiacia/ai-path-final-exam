@@ -116,6 +116,34 @@ export interface Message {
   recipe?: Recipe | null;
   /** For a compare: the recipes side by side again. */
   compared?: Compared[] | null;
+  /** For a reply: the id of its trace on Langfuse (spec 014). Empty when traces were off. */
+  trace_id?: string | null;
+}
+
+/** One turn on Langfuse: the time of the whole turn, and all its tokens and cost (spec 014). */
+export interface TurnTotals {
+  trace_id: string;
+  latency_ms: number;
+  tokens: number;
+  cost: number;
+}
+
+/** One step of a turn. Only the name, the time, the tokens and the cost: never the text sent to a model. */
+export interface TraceStep {
+  name: string;
+  kind: string;
+  /** 0 for a node of the graph, 1 for a step inside it, and so on. */
+  depth: number;
+  /** When the step started, from the start of the turn. */
+  start_ms: number;
+  latency_ms: number;
+  tokens: number;
+  cost: number;
+  model: string | null;
+}
+
+export interface TurnTrace extends TurnTotals {
+  steps: TraceStep[];
 }
 
 const BASE = "/api";
@@ -157,6 +185,10 @@ export const api = {
   session: (id: string) => call<SessionInfo>(`/sessions/${id}`),
   messages: (id: string) => call<Message[]>(`/sessions/${id}/messages`),
   memory: () => call<LongTermMemory>("/memory"),
+  /** The totals of each turn of a chat, read from Langfuse. */
+  sessionTrace: (id: string) => call<{ turns: TurnTotals[] }>(`/sessions/${id}/trace`),
+  /** What ran for one message, read from Langfuse with its trace id. */
+  turnTrace: (id: string, traceId: string) => call<TurnTrace>(`/sessions/${id}/trace/${traceId}`),
   /** The remove button on a badge: deletes that one fact. */
   removeFact: (id: number) => call<void>(`/memory/facts/${id}`, { method: "DELETE" }),
   /** "Clear preferences": every prefer, avoid, and diet. The picked dishes stay. */

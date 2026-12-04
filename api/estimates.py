@@ -127,7 +127,8 @@ class Estimator:
         # No reasoning: a guess from the recipe text does not need it, and with it one call took
         # over a minute for 10 recipes. Without it, about 3 seconds, with numbers in the same range.
         answer = await self._model.complete(
-            prompts.estimate([_short(r) for r in recipes]), temperature=0, json=True, think=False
+            prompts.estimate([_short(r) for r in recipes]), temperature=0, json=True, think=False,
+            name="estimate recipes",
         )
         wanted = {r["id"] for r in recipes}
         return parse(answer.text, wanted), answer.tokens, answer.model, answer.cost

@@ -139,6 +139,34 @@ def test_the_agent_searches_again_and_the_code_adds_the_safety_rules():
     assert [s["kind"] for s in result["steps"] if s["name"] == "recipe agent"] == ["agent", "agent"]
 
 
+def test_the_agent_loop_is_a_graph_that_the_trace_can_draw():
+    """recipe agent -> think -> use the tools -> think -> choose: nodes of the orchestrator, so the trace draws the loop."""
+    from langchain_core.callbacks import BaseCallbackHandler
+
+    class NodeNames(BaseCallbackHandler):
+        run_inline = True
+
+        def __init__(self):
+            self.names = []
+
+        def on_chain_start(self, serialized, inputs, *, name=None, **kwargs):
+            self.names.append(name)
+
+    handler = NodeNames()
+    tools = FakeTools(results={"lemon chicken": [7, 8, 4280]})
+    label = {"kind": "new", "search_words": "chicken", "this_meal": meal(flags=["quick"])}
+    agent = [[("search_recipes", {"search_words": "lemon chicken"})], {"keep": [7]}]
+    model = FakeModel(label, agent=agent)
+    turn = {"session_id": "s", "message": "hi", "history": [], "shown": [], "latest_list": [], "always": {},
+            "this_meal": {}, "steps": []}
+    result = anyio.run(lambda: graph_for(model, tools).ainvoke(turn, config={"callbacks": [handler]}))
+    loop = [n for n in handler.names if n in ("recipe agent", "think", "use the tools", "choose")]
+    assert loop == ["recipe agent", "think", "use the tools", "think", "choose"]
+    # The orchestrator graph has a name, so Langfuse shows "orchestrator" and not "LangGraph".
+    assert handler.names[0] == "orchestrator"
+    assert [c["id"] for c in result["cards"]] == [7]
+
+
 def test_the_agent_gets_the_request_and_the_candidates_but_not_the_chat_history():
     history = [{"role": "user", "content": "SECRET OLD MESSAGE"}, {"role": "assistant", "content": "Here."}]
     label = {"kind": "refine", "search_words": "chicken", "this_meal": meal(flags=["quick"])}

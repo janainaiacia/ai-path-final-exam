@@ -144,7 +144,7 @@ async def complete_translation(model: ChatModel, recipe: dict, language: str, ra
     result.retried = True
     answer = await model.complete(
         prompts.missing_lines(recipe, language, translation, missing), temperature=0, json=True,
-        think=False, model=other_model(first_model),
+        think=False, model=other_model(first_model), name="translate the missing lines",
     )
     result.tokens, result.cost, result.model = answer.tokens, answer.cost, answer.model
     translation = fill(translation, _json(answer.text))

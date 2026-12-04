@@ -4,6 +4,12 @@ name: tastyai
 # Compose builds it from .env, so nobody types it by hand.
 x-database-url: &database-url postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
 
+# Spec 014: the Langfuse keys, for the API and the MCP server. Empty keys turn traces off.
+x-langfuse: &langfuse
+  LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+  LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+  LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+
 services:
   postgres:
     image: pgvector/pgvector:pg17
@@ -64,6 +70,7 @@ services:
     environment:
       DATABASE_URL: *database-url
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      <<: *langfuse
     # Port on my machine, for MCP Inspector. Other containers use http://mcp:8000/mcp.
     ports:
       - "${MCP_HOST_PORT:-8000}:8000"
@@ -80,6 +87,7 @@ services:
       DATABASE_URL: *database-url
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
       MCP_URL: http://mcp:8000/mcp
+      <<: *langfuse
     ports:
       - "${API_HOST_PORT:-8080}:8000"
     depends_on:

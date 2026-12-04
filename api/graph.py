@@ -18,6 +18,7 @@ import operator
 import time
 from typing import Annotated, TypedDict
 
+from langchain_core.runnables import RunnableLambda
 from langgraph.graph import END, START, StateGraph
 
 import agent
@@ -78,6 +79,9 @@ class Turn(TypedDict, total=False):
     limits: dict
     good_enough: bool
     reasons: list[str]
+    # The recipe agent's work while it runs: "recipe agent" starts it, "think" and "use the tools" change it,
+    # and "choose" turns it into cards (spec 009, Changes).
+    agent_work: agent.Work | None
     # Filled by the recipe agent.
     relaxed: list[str]
     agent_searches: list[str]
@@ -146,6 +150,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             ),
             temperature=0,
             json=True,
+            name="read the message",
         )
         data = _json(answer.text)
         kind = data.get("kind") if data.get("kind") in KINDS else "other"
@@ -249,12 +254,23 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             reasons=turn["reasons"],
             candidates=turn["candidates"],
         )
-        result = await agent.run(model, tools, estimator, request)
+        return {"agent_work": agent.begin(request)}
+
+    async def think(turn: Turn) -> dict:
+        work = turn["agent_work"]
+        return {"agent_work": work, "steps": await agent.think(model, work)}
+
+    async def use_the_tools(turn: Turn) -> dict:
+        work = turn["agent_work"]
+        return {"agent_work": work, "steps": await agent.use_the_tools(tools, estimator, work)}
+
+    async def choose(turn: Turn) -> dict:
+        result = agent.choose(turn["agent_work"])
         return {
             "cards": _cards(result.chosen),
             "relaxed": result.relaxed,
             "agent_searches": result.searches,
-            "steps": result.steps,
+            "agent_work": None,
         }
 
     async def estimate(turn: Turn) -> dict:
@@ -377,7 +393,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
                 fields.append("recipe")
 
         answer = await model.complete(prompts.reply(kind, history, turn["message"], data, language, fields),
-                                      temperature=0.5, json=True)
+                                      temperature=0.5, json=True, name="write the reply")
         raw = _json(answer.text)
         message = raw.get("message") if isinstance(raw.get("message"), str) else answer.text.strip()
         out = {
@@ -411,6 +427,9 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
     graph.add_node("read the message", read_message)
     graph.add_node("search", search)
     graph.add_node("recipe agent", recipe_agent)
+    graph.add_node("think", think)
+    graph.add_node("use the tools", use_the_tools)
+    graph.add_node("choose", choose)
     graph.add_node("estimate", estimate)
     graph.add_node("compare", compare)
     graph.add_node("open the recipe", open_recipe)
@@ -419,22 +438,37 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
     graph.add_node("save memory", save_memory)
     graph.add_edge(START, "load memory")
     graph.add_edge("load memory", "read the message")
+    # The routers have names, so the trace on Langfuse shows "route by kind", not "<lambda>" (spec 014).
     graph.add_conditional_edges(
         "read the message",
-        lambda turn: turn["kind"],
+        RunnableLambda(lambda turn: turn["kind"], name="route by kind"),
         {"new": "search", "refine": "search", "compare": "compare", "confirm": "open the recipe", "other": "reply"},
     )
     graph.add_conditional_edges(
-        "search", lambda turn: "estimate" if turn["good_enough"] else "recipe agent",
+        "search", RunnableLambda(lambda turn: "estimate" if turn["good_enough"] else "recipe agent",
+                                 name="route after search"),
         {"estimate": "estimate", "recipe agent": "recipe agent"},
     )
-    graph.add_edge("recipe agent", "estimate")
+    # The recipe agent's loop: think, use the tools, think again, ..., then choose (spec 009, Changes).
+    graph.add_edge("recipe agent", "think")
+    graph.add_conditional_edges(
+        "think", RunnableLambda(lambda turn: "use the tools" if agent.wants_tools(turn["agent_work"]) else "choose",
+                                name="route after think"),
+        {"use the tools": "use the tools", "choose": "choose"},
+    )
+    graph.add_conditional_edges(
+        "use the tools", RunnableLambda(lambda turn: "think" if agent.can_think_again(turn["agent_work"]) else "choose",
+                                        name="route after the tools"),
+        {"think": "think", "choose": "choose"},
+    )
+    graph.add_edge("choose", "estimate")
     graph.add_edge("open the recipe", "make the picture")
     for node in ("estimate", "compare", "make the picture"):
         graph.add_edge(node, "reply")
     graph.add_edge("reply", "save memory")
     graph.add_edge("save memory", END)
-    return graph.compile()
+    # The name shows on Langfuse as the span that holds every node of the turn (spec 014).
+    return graph.compile(name="orchestrator")
 
 
 def _picked(turn: Turn, started: float) -> dict:

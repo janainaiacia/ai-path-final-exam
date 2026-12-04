@@ -64,10 +64,13 @@ class FakeModel:
         self.retry_calls = []
         self.descriptions = list(descriptions)
         self.describe_calls = []
+        self.names = []
         self._ids = count(1)
 
     async def complete(self, messages, temperature, json_mode=False, think=True, model=None, **kwargs):
         json_mode = json_mode or kwargs.get("json", False)
+        # The name of each call in the trace (spec 014), in order.
+        self.names.append(kwargs.get("name"))
         system = messages[0]["content"]
         if system == prompts.ESTIMATE:
             ids = [r["id"] for r in json.loads(messages[1]["content"])["recipes"]]
@@ -92,7 +95,7 @@ class FakeModel:
             return Answer(json.dumps(reply, ensure_ascii=False), tokens=50, model=self.name, cost=0.0002)
         return Answer(json.dumps(self.labels.pop(0)), tokens=100, model=self.name, cost=0.0003)
 
-    async def complete_with_tools(self, messages, tools, temperature):
+    async def complete_with_tools(self, messages, tools, temperature, name=None):
         self.agent_calls.append([dict(m) for m in messages])
         step = self.agent_steps.pop(0)
         if isinstance(step, dict):
@@ -175,7 +178,7 @@ class SeededGraph:
         self.graph = graph
         self.memory = memory
 
-    async def ainvoke(self, turn: dict) -> dict:
+    async def ainvoke(self, turn: dict, config: dict | None = None) -> dict:
         if turn.get("always"):
             self.memory.seed(turn["always"])
-        return await self.graph.ainvoke(turn)
+        return await self.graph.ainvoke(turn, config=config)

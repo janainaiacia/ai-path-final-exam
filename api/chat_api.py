@@ -6,6 +6,8 @@ Start it with: uvicorn chat_api:create_app_from_env --factory --host 0.0.0.0 --p
 import json
 import logging
 import os
+import re
+from contextlib import asynccontextmanager
 from datetime import datetime
 from uuid import UUID
 
@@ -21,9 +23,13 @@ from pictures import ImageModel, OpenRouterImages, PostgresPictures, address
 from recipe_tools import McpRecipeTools, RecipeTools
 from rules import describe_meal
 from store import Connect, Store
+from tracing import NoTracing, Tracing, by_turn, from_env, steps, totals, untraced
 from translate import PostgresTranslations
 
 log = logging.getLogger("tastyai")
+
+# An OpenTelemetry trace id: 32 hex characters.
+TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
 class NewSession(BaseModel):
@@ -178,17 +184,68 @@ class Message(BaseModel):
     """For a pick: the full recipe again, with its estimate, in the chat language when it was translated."""
     compared: list[Compared] | None = None
     """For a compare: the recipes side by side again."""
+    trace_id: str | None = None
+    """For a reply: the id of its trace on Langfuse (spec 014). Empty when traces were off."""
+
+
+class TurnTotals(BaseModel):
+    """One turn on Langfuse: the time of the whole turn, and all its tokens and cost."""
+
+    trace_id: str
+    latency_ms: int
+    tokens: int
+    cost: float
+
+
+class SessionTrace(BaseModel):
+    turns: list[TurnTotals]
+    """Only the turns that Langfuse already has. A trace can take a few seconds to arrive."""
+
+
+class TraceStep(BaseModel):
+    """One step of a turn. Only the name, the time, the tokens, and the cost: never the text sent to a model."""
+
+    name: str
+    kind: str
+    """agent, model call, MCP tool, API tool, or function."""
+    depth: int
+    """0 for a node of the graph, 1 for a step inside it, and so on."""
+    start_ms: int
+    """When the step started, from the start of the turn."""
+    latency_ms: int
+    tokens: int
+    cost: float
+    model: str | None = None
+
+
+class TurnTrace(BaseModel):
+    trace_id: str
+    latency_ms: int
+    tokens: int
+    cost: float
+    steps: list[TraceStep]
 
 
 def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: ImageModel,
-               memory: Memory | None = None) -> FastAPI:
+               memory: Memory | None = None, tracing: Tracing | None = None) -> FastAPI:
     store = Store(connect)
     estimator = Estimator(model, tools, PostgresEstimates(connect))
     translations = PostgresTranslations(connect)
     memory = memory or PostgresMemory(connect)
     saved_pictures = PostgresPictures(connect)
     graph = build_graph(model, tools, estimator, translations, memory, images, saved_pictures)
-    app = FastAPI(title="TastyAI chat API")
+    tracing = tracing or NoTracing()
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        yield
+        # Send the last steps to Langfuse before the API stops.
+        tracing.close()
+
+    # FastAPI has its own OpenTelemetry spans, and it turns them on when Langfuse sets up OpenTelemetry.
+    # They are off: Langfuse would not get them, and the "turn" span would point to a parent it does not have.
+    app = FastAPI(title="TastyAI chat API", lifespan=lifespan,
+                  telemetry={"tracing": False, "metrics": False, "logs": False})
 
     @app.post("/sessions", status_code=201)
     async def new_session() -> NewSession:
@@ -201,8 +258,14 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
         loaded = await store.load_turn(request.session_id)
         if loaded is None:
             raise HTTPException(404, "Session not found. Start one with POST /sessions.")
-        turn = await graph.ainvoke({"session_id": str(request.session_id), "message": request.message,
-                                    "picked_id": request.recipe_id, **loaded, "steps": []})
+        # One trace on Langfuse for each message, with the chat's session id (spec 014).
+        with tracing.turn(str(request.session_id), request.message) as traced:
+            turn = await graph.ainvoke(
+                {"session_id": str(request.session_id), "message": request.message,
+                 "picked_id": request.recipe_id, **loaded, "steps": []},
+                config={"callbacks": traced.callbacks},
+            )
+            traced.finish(turn["reply"])
 
         kind = turn["kind"]
         cards = turn.get("cards", []) if kind in ("new", "refine") else []
@@ -226,6 +289,7 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
             request.session_id, request.message, kind, turn["reply"], cards, turn.get("this_meal"), turn.get("language"),
             recipe_id=picked["id"] if picked else None,
             compared_ids=[c["id"] for c in turn.get("compared", [])] if kind == "compare" else None,
+            trace_id=traced.trace_id,
         )
         return ChatResponse(
             reply=turn["reply"],
@@ -287,6 +351,36 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
             raise HTTPException(404, "Session not found.")
         return await _with_picks_and_compares(found, session_id)
 
+    @app.get("/sessions/{session_id}/trace")
+    async def session_trace(session_id: UUID) -> SessionTrace:
+        """The time, tokens, and cost of each turn of one chat, read from Langfuse (spec 014)."""
+        if await store.get_session(session_id) is None:
+            raise HTTPException(404, "Session not found.")
+        found = await _read_langfuse(session_id=str(session_id))
+        return SessionTrace(turns=[TurnTotals(trace_id=t, **values) for t, values in by_turn(found).items()])
+
+    @app.get("/sessions/{session_id}/trace/{trace_id}")
+    async def turn_trace(session_id: UUID, trace_id: str) -> TurnTrace:
+        """What ran for one message, in order, read from Langfuse with its trace id (spec 014).
+
+        Only the step names, the time, the tokens, and the cost. The text sent to the model stays in Langfuse.
+        """
+        if not TRACE_ID.match(trace_id) or not await store.has_trace(session_id, trace_id):
+            raise HTTPException(404, "This chat has no turn with this trace id.")
+        found = await _read_langfuse(trace_id=trace_id)
+        if not found:
+            raise HTTPException(404, "Langfuse does not have this trace yet. Try again in a few seconds.")
+        return TurnTrace(trace_id=trace_id, **totals(found), steps=steps(found))
+
+    async def _read_langfuse(**which: str) -> list[dict]:
+        if not tracing.enabled:
+            raise HTTPException(503, "Traces are off: the Langfuse keys are not in .env.")
+        try:
+            return await tracing.observations(**which)
+        except Exception:
+            log.exception("reading Langfuse failed for %s", which)
+            raise HTTPException(502, "Could not read the trace from Langfuse.")
+
     async def _with_picks_and_compares(found: list[dict], session_id: UUID) -> list[dict]:
         """An old chat shows its picks and compares again, from what is already saved (spec 011, Changes).
 
@@ -299,7 +393,9 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
             return found
         language = (await store.get_session(session_id) or {}).get("language")
         try:
-            recipes = {r["id"]: r for r in await tools.get(picked)} if picked else {}
+            # Not a turn, so not a trace (spec 014).
+            with untraced():
+                recipes = {r["id"]: r for r in await tools.get(picked)} if picked else {}
         except Exception:
             # The history still opens when the MCP server is down. The picks then show only their text.
             log.exception("get_recipes failed while opening session %s", session_id)
@@ -340,9 +436,12 @@ def create_app_from_env() -> FastAPI:
     async def connect() -> psycopg.AsyncConnection:
         return await psycopg.AsyncConnection.connect(database_url, autocommit=True)
 
+    # First, so the OpenAI client and the image call send their steps to the same Langfuse client.
+    tracing = from_env()
     return create_app(
         connect,
         OpenRouterChat(os.environ["OPENROUTER_API_KEY"]),
         McpRecipeTools(os.environ.get("MCP_URL", "http://mcp:8000/mcp")),
         OpenRouterImages(os.environ["OPENROUTER_API_KEY"]),
+        tracing=tracing,
     )

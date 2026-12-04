@@ -16,6 +16,7 @@ import httpx
 from PIL import Image
 from psycopg.rows import dict_row
 
+import tracing
 from store import Connect
 
 IMAGE_MODEL = "black-forest-labs/flux.2-klein-4b"
@@ -49,7 +50,7 @@ async def describe(model, recipe: dict):
     """The chat model reads the recipe and writes how the finished dish looks (spec 013)."""
     import prompts
 
-    answer = await model.complete(prompts.describe_dish(recipe), temperature=0, think=False)
+    answer = await model.complete(prompts.describe_dish(recipe), temperature=0, think=False, name="describe the dish")
     return clean_description(answer.text), answer
 
 
@@ -99,16 +100,21 @@ class OpenRouterImages:
         self._timeout = timeout
 
     async def make(self, prompt: str) -> MadePicture:
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            response = await client.post(self.URL, headers=self._headers, json={
-                "model": IMAGE_MODEL, "prompt": prompt, "n": 1, "aspect_ratio": "1:1",
-                "output_format": "png", "response_format": "b64_json",
-            })
-        response.raise_for_status()
-        body = response.json()
-        cost = (body.get("usage") or {}).get("cost")
-        return MadePicture(base64.b64decode(body["data"][0]["b64_json"]), IMAGE_MODEL,
-                           float(cost) if isinstance(cost, (int, float)) else 0.0)
+        # This call does not use the OpenAI client, so it is recorded on Langfuse by hand (spec 014).
+        with tracing.generation("make the picture", IMAGE_MODEL, prompt) as recorded:
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                response = await client.post(self.URL, headers=self._headers, json={
+                    "model": IMAGE_MODEL, "prompt": prompt, "n": 1, "aspect_ratio": "1:1",
+                    "output_format": "png", "response_format": "b64_json",
+                })
+            response.raise_for_status()
+            body = response.json()
+            cost = (body.get("usage") or {}).get("cost")
+            made = MadePicture(base64.b64decode(body["data"][0]["b64_json"]), IMAGE_MODEL,
+                               float(cost) if isinstance(cost, (int, float)) else 0.0)
+            # The image model is priced by picture, not by token, so the cost is the one OpenRouter reports.
+            recorded.update(output=f"a picture of {len(made.data)} bytes", cost_details={"total": made.cost})
+            return made
 
 
 class PictureTable(Protocol):

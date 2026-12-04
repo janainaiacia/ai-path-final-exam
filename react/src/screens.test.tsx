@@ -2,10 +2,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App, { parseRoute } from "./App";
-import type { ChatResponse, Recipe } from "./api";
+import type { ChatResponse, Message, Recipe } from "./api";
 import { RecipeCard } from "./components/RecipeCards";
 import { FullRecipe } from "./components/FullRecipe";
 import { Comparison } from "./components/Comparison";
+import { TraceScreen, turnsOf } from "./components/TraceScreen";
 import { cost, latency } from "./format";
 import { words } from "./words";
 
@@ -481,5 +482,85 @@ describe("memory in Insights", () => {
     await screen.findByText("Evitaré el camarón.");
     const shrimp = within(insights()).getByText("shrimp").closest(".fact") as HTMLElement;
     expect(within(shrimp).getByText("new")).toBeTruthy();
+  });
+});
+
+describe("the Session trace screen (spec 014)", () => {
+  const S = "11111111-2222-3333-4444-555555555555";
+  const T1 = "0af7651916cd43dd8448eb211c80319c";
+  const T2 = "1bf7651916cd43dd8448eb211c80319d";
+  const at = "2026-12-03T12:00:00Z";
+  const MESSAGES: Message[] = [
+    { id: 1, role: "user", content: "chicken cacciatore", kind: "new", created_at: at, cards: [] },
+    { id: 2, role: "assistant", content: "Here.", kind: null, created_at: at, cards: [], trace_id: T1 },
+    { id: 3, role: "user", content: "the first one", kind: "confirm", created_at: at, cards: [] },
+    { id: 4, role: "assistant", content: "Good pick.", kind: null, created_at: at, cards: [], trace_id: T2 },
+    { id: 5, role: "user", content: "an old turn", kind: "other", created_at: at, cards: [] },
+    { id: 6, role: "assistant", content: "Ok.", kind: null, created_at: at, cards: [], trace_id: null },
+  ];
+  const TRACE = {
+    trace_id: T2, latency_ms: 4000, tokens: 2000, cost: 0.0042,
+    steps: [
+      { name: "read the message", kind: "model call", depth: 0, start_ms: 0, latency_ms: 800, tokens: 700, cost: 0.0001, model: "deepseek/deepseek-v4.1-flash" },
+      { name: "make the picture", kind: "function", depth: 0, start_ms: 900, latency_ms: 3000, tokens: 0, cost: 0, model: null },
+      { name: "get_recipes", kind: "MCP tool", depth: 1, start_ms: 950, latency_ms: 50, tokens: 0, cost: 0, model: null },
+    ],
+  };
+
+  function traceApi(turn: (path: string) => Response) {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = url.replace(/^\/api/, "");
+      asked.push(path);
+      if (path === `/sessions/${S}/trace`) {
+        return new Response(JSON.stringify({ turns: [
+          { trace_id: T1, latency_ms: 2000, tokens: 1000, cost: 0.0002 },
+          { trace_id: T2, latency_ms: 4000, tokens: 2000, cost: 0.0042 },
+        ] }), { status: 200 });
+      }
+      return turn(path);
+    }));
+    return asked;
+  }
+
+  it("pairs each message with the trace id of its reply", () => {
+    expect(turnsOf(MESSAGES).map((t) => [t.number, t.message.content, t.traceId])).toEqual([
+      [1, "chicken cacciatore", T1], [2, "the first one", T2], [3, "an old turn", null],
+    ]);
+  });
+
+  it("shows the session totals, opens the latest turn, and reads another turn on click", async () => {
+    const asked = traceApi((path) => new Response(JSON.stringify({ ...TRACE, trace_id: path.split("/").at(-1) }), { status: 200 }));
+    render(<TraceScreen sessionId={S} messages={MESSAGES} />);
+    const stats = () => document.querySelector(".stats") as HTMLElement;
+    const stat = (label: string) => within(stats()).getByText(label).nextElementSibling?.textContent;
+    await waitFor(() => expect(stat("Total tokens")).toBe("3,000"));
+    expect([stat("Turns"), stat("Session cost"), stat("Average latency")]).toEqual(["3", "$0.0044", "3.0 s"]);
+    expect(screen.getByText("4.0 s · 2,000 tok · $0.0042")).toBeTruthy();
+    expect(screen.getByText("No trace")).toBeTruthy();
+
+    await screen.findByText("Turn 2 · what ran, in order");
+    const steps = await screen.findByRole("table", { name: "Steps" });
+    expect(within(steps).getByText("read the message")).toBeTruthy();
+    expect(within(steps).getByText("deepseek/deepseek-v4.1-flash")).toBeTruthy();
+    // A step inside another step moves to the right.
+    expect((within(steps).getByText("get_recipes").closest(".trace-name") as HTMLElement).style.paddingLeft).toBe("18px");
+    expect(asked).toContain(`/sessions/${S}/trace/${T2}`);
+
+    fireEvent.click(screen.getByText("1 · new").closest("button")!);
+    await screen.findByText("Turn 1 · what ran, in order");
+    await waitFor(() => expect(asked).toContain(`/sessions/${S}/trace/${T1}`));
+  });
+
+  it("says when Langfuse does not have the trace yet, and tries again", async () => {
+    let ready = false;
+    traceApi(() => ready
+      ? new Response(JSON.stringify(TRACE), { status: 200 })
+      : new Response(JSON.stringify({ detail: "Langfuse does not have this trace yet. Try again in a few seconds." }), { status: 404 }));
+    render(<TraceScreen sessionId={S} messages={MESSAGES} />);
+    expect(await screen.findByText(/does not have this trace yet/)).toBeTruthy();
+    ready = true;
+    fireEvent.click(screen.getByText("Try again"));
+    expect(await screen.findByRole("table", { name: "Steps" })).toBeTruthy();
   });
 });

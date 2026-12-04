@@ -273,6 +273,25 @@ a:hover { color: var(--indigo-dark); }
 .turns .eyebrow { margin-bottom: 8px; }
 .turn { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; border-radius: 12px; }
 .trace-steps { flex: 4 1 560px; min-width: 0; padding: 20px 24px; border-radius: 16px; }
+.turn-button { border: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.turn-button:hover { background: var(--indigo-light); }
+.turn-button.active { background: var(--surface); box-shadow: var(--shadow-soft); }
+.trace-legend { display: flex; flex-wrap: wrap; gap: 14px; }
+.trace-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.trace-legend i { width: 10px; height: 10px; border-radius: 3px; }
+.trace-grid { display: flex; flex-direction: column; }
+.trace-row {
+  display: grid; grid-template-columns: minmax(180px, 1.3fr) minmax(140px, 2fr) 64px 64px 72px; gap: 12px;
+  align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border);
+}
+.trace-row > span:nth-child(n + 3) { text-align: right; }
+.trace-head { padding-top: 0; }
+.trace-total { border-bottom: 0; }
+.trace-name { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.trace-model { font-size: 11px; }
+.trace-track { position: relative; height: 10px; border-radius: 3px; background: var(--indigo-light); display: flex; overflow: hidden; }
+.trace-track i { display: block; height: 100%; border-radius: 3px; min-width: 2px; }
+.trace-error { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 
 /* Narrow screens: Insights becomes a panel over the chat, and the list closes. */
 @media (max-width: 900px) {

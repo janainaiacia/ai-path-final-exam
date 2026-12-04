@@ -544,3 +544,78 @@ Each decision says:
 - **Not chosen:** an image model that reads the whole recipe itself, such as `openai/gpt-image-2`. It costs several times more for each picture.
 - **Spec:** 013, replaces "The picture prompt uses the ingredient names" (013)
 
+
+## Step 014 — Traces
+
+### The Langfuse OpenAI client records the model calls
+
+- **Decision:** `llm.py` imports `AsyncOpenAI` from `langfuse.openai`, the same client with the same methods. Each call gets a name, such as "read the message" or "recipe agent", and that name is the step name on Langfuse.
+- **Why:** the LangGraph handler sees only the nodes. My code calls OpenRouter with the OpenAI client, not through LangChain, so the handler never sees a model call.
+- **Not chosen:** recording each call by hand. It is more code in every caller, and easy to forget in a new one.
+- **Spec:** 014
+
+### The cost is OpenRouter's real cost
+
+- **Decision:** the Langfuse OpenAI client reads `usage.cost` from OpenRouter's answer and sends it as the cost of the call. The image call sends its cost by hand. There are no model prices in the Langfuse settings.
+- **Why:** it is the same cost that Insights shows. The image model is priced by picture, not by token.
+- **Not chosen:** prices that I type in Langfuse. They change, and they cannot price a picture.
+- **Spec:** 014
+
+### The handler runs inside the node
+
+- **Decision:** the API uses the Langfuse handler with `run_inline = True`.
+- **Why:** in an async graph, LangChain runs a handler on another thread when it does not say `run_inline`. Then the node's span is not the current span of the node's code, and every model call and tool call hung from the turn and not from its node.
+- **Not chosen:** wrapping each node in a span by hand. The handler also gives Langfuse what it needs to draw the graph.
+- **Spec:** 014
+
+### The trace id goes inside the MCP call, not in an HTTP header
+
+- **Decision:** the API does not add a `traceparent` header. The MCP SDK already puts `traceparent` inside each tool call (in the `_meta` field of the request), and the MCP server reads it there. The MCP server sends to Langfuse its span of the tool call and its own steps: "search the recipes table", "embed the search words", and "read the recipes table".
+- **Why:** this is how the MCP SDK does it, with the same OpenTelemetry standard. An HTTP header would need code on both sides to do the same thing.
+- **Not chosen:** the HTTP header that the spec said first.
+- **Spec:** 014
+
+### FastAPI's own spans are off
+
+- **Decision:** `FastAPI(telemetry=...)` turns off FastAPI's OpenTelemetry spans and metrics. The "turn" span is the top of each trace.
+- **Why:** FastAPI turns its spans on by itself when Langfuse sets up OpenTelemetry. Langfuse does not send them, so the "turn" span pointed to a parent that Langfuse does not have.
+- **Not chosen:** sending the "POST /chat" span to Langfuse. Each screen request would also make a trace with nothing in it.
+- **Spec:** 014
+
+### The trace screen reads only names, time, tokens, and cost
+
+- **Decision:** `GET /sessions/{id}/trace` gives the totals of each turn, and `GET /sessions/{id}/trace/{trace_id}` gives the steps of one turn. The API asks Langfuse only for the basic, model, usage, and time fields, never the input or the output. It reads a trace only when a reply row of that chat has that trace id.
+- **Why:** the screen must never show the system prompt (spec 014, Changes). Not asking for the text is safer than hiding it after.
+- **Not chosen:** copying the steps into a Postgres table. The steps stay on Langfuse (spec 014).
+- **Spec:** 014
+
+### Opening an old chat makes no trace
+
+- **Decision:** when the API opens an old chat, it reads the picked recipes with `get_recipes` under a parent span marked "not sampled". The API drops the MCP SDK's span of that call, and the MCP server gets the same flag inside the call and drops its steps too.
+- **Why:** this read is not a turn. Without the flag, each opened chat made a trace on Langfuse named "MCP send tools/call get_recipes", with nothing else in it.
+- **Not chosen:** a filter for these spans in each service. The MCP server cannot tell a call from a turn from a call from an old chat. The flag travels with the call, so one change in the API is enough.
+- **Spec:** 014
+
+## Step 014 follow-up — the agent's loop in the graph
+
+### The recipe agent is a small graph inside its node
+
+- **Decision:** the agent's loop is a LangGraph with three nodes: "think" (one model call with the tools), "use the tools" (runs the calls and goes back to "think"), and "choose" (keeps the recipes). It runs inside the "recipe agent" node of the orchestrator. The prompts, the tools, the limits (3 searches, 6 model calls), and the safety checks did not change.
+- **Why:** the loop was a plain `for` loop, so Langfuse drew the agent as one box. The demo must show that the agent reasons and tries again, and now the trace draws think → use the tools → think.
+- **Not chosen:** putting "think" and "use the tools" in the main graph. The agent would then read and write the whole turn state, and the code that keeps its safety rules would be spread over the orchestrator.
+- **Spec:** 009, Changes 2026-12-04
+- **Replaced later in the same follow-up:** the agent's nodes are in the orchestrator graph. See "The agent's nodes are in the orchestrator graph".
+
+### The agent's nodes are in the orchestrator graph
+
+- **Decision:** "recipe agent", "think", "use the tools", and "choose" are nodes of the orchestrator graph, after "search" and before "estimate". The agent's work (its messages, candidates, and steps) is one field of the turn state, `agent_work`, and it is emptied when "choose" ends. What each node does is still in `api/agent.py`, with the safety rules.
+- **Why:** Langfuse draws the graph by the step number of each node. The small graph inside "recipe agent" counted its steps from 1 again, so Langfuse drew "think" next to "load memory", with arrows between nodes that never follow each other. In one graph the steps are one sequence, and the drawing is the real order.
+- **Not chosen:** the small graph inside the node (the decision above). Its drawing on Langfuse was wrong.
+- **Spec:** 009, replaces "The recipe agent is a small graph inside its node" (009)
+
+### The orchestrator graph is named "orchestrator"
+
+- **Decision:** the main graph is compiled with the name "orchestrator".
+- **Why:** on Langfuse, the span that holds every node of the turn had LangGraph's default name, "LangGraph". Now the tree shows turn → orchestrator → the nodes, so it is clear which part is the orchestrator.
+- **Not chosen:** adding "orchestrator" to each node name, as in the teacher's example. The names on the trace screen and in the chat steps would get long.
+- **Spec:** 014

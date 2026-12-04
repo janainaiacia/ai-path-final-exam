@@ -4,6 +4,11 @@ The agent decides what needs judgment: are these recipes good enough, how to cha
 search words, and which time or nutrition rule to relax. The code keeps the safety rules:
 every search gets the avoid list and the must-haves, and every recipe the agent keeps is
 checked again against the rules it did not relax. The agent never writes the reply.
+
+The agent's loop is in the orchestrator graph (spec 009, Changes): "recipe agent" starts the work,
+"think" makes one model call with the tools, "use the tools" runs the calls the model asked for and
+goes back to "think", and "choose" keeps the recipes. So the trace on Langfuse draws the loop.
+This file has what each of those nodes does. graph.py adds them to the graph.
 """
 
 import json
@@ -57,24 +62,72 @@ def search_size(count: int, limits: dict) -> int:
     return max(RULE_SEARCH_SIZE if rules.active(limits) else PLAIN_SEARCH_SIZE, count)
 
 
-async def run(model: ChatModel, tools: RecipeTools, estimator: Estimator, request: Request) -> Result:
+@dataclass
+class Work:
+    """What the agent has so far. It lives in the turn state while the agent runs, and each node changes it."""
+
+    request: Request
+    pool: dict
+    messages: list
+    result: Result
+    model_calls: int = 0
+    # The tool calls of the latest model answer, for "use the tools".
+    calls: list[ToolCall] = field(default_factory=list)
+    # The model's answer without tool calls. None when it stopped at the limit.
+    answer_text: str | None = None
+
+
+def begin(request: Request) -> Work:
+    """The "recipe agent" node: the candidates, and the first message to the model. No model call yet."""
     pool = {c["id"]: dict(c) for c in request.candidates}
-    result = Result(chosen=[], relaxed=[])
-    messages = prompts.agent(_opening(request, pool))
-    answer_text = None
+    return Work(request=request, pool=pool, messages=prompts.agent(_opening(request, pool)),
+                result=Result(chosen=[], relaxed=[]))
 
-    for _ in range(MAX_MODEL_CALLS):
-        started = time.perf_counter()
-        answer = await model.complete_with_tools(messages, prompts.AGENT_TOOLS, temperature=0)
-        result.steps.append(step("recipe agent", "agent", started, answer.tokens, answer.model, answer.cost))
-        if not answer.tool_calls:
-            answer_text = answer.text
-            break
-        messages.append(_assistant(answer.text, answer.tool_calls))
-        for call in answer.tool_calls:
-            content = await _call_tool(call, tools, estimator, request, pool, result)
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(content, ensure_ascii=False)})
 
+async def think(model: ChatModel, work: Work) -> list[dict]:
+    """The "think" node: one model call with the three tools. Returns the new steps."""
+    started = time.perf_counter()
+    answer = await model.complete_with_tools(work.messages, prompts.AGENT_TOOLS, temperature=0, name="recipe agent")
+    work.model_calls += 1
+    work.calls = answer.tool_calls
+    if answer.tool_calls:
+        work.messages.append(_assistant(answer.text, answer.tool_calls))
+    else:
+        work.answer_text = answer.text
+    new = step("recipe agent", "agent", started, answer.tokens, answer.model, answer.cost)
+    work.result.steps.append(new)
+    return [new]
+
+
+async def use_the_tools(tools: RecipeTools, estimator: Estimator, work: Work) -> list[dict]:
+    """The "use the tools" node: runs the calls the model asked for, with the code's safety rules. Returns the new steps."""
+    before = len(work.result.steps)
+    for call in work.calls:
+        content = await _call_tool(call, tools, estimator, work.request, work.pool, work.result)
+        work.messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(content, ensure_ascii=False)})
+    work.calls = []
+    return work.result.steps[before:]
+
+
+def wants_tools(work: Work) -> bool:
+    """After "think": the model asked for tools, so "use the tools" runs. Otherwise "choose"."""
+    return bool(work.calls)
+
+
+def can_think_again(work: Work) -> bool:
+    """After "use the tools": at most MAX_MODEL_CALLS model calls for one message. Then the code chooses."""
+    return work.model_calls < MAX_MODEL_CALLS
+
+
+def choose(work: Work) -> Result:
+    """The "choose" node."""
+    _choose(work)
+    return work.result
+
+
+def _choose(work: Work) -> None:
+    """The ids the agent kept, checked again against the rules it did not relax."""
+    request, pool, result, answer_text = work.request, work.pool, work.result, work.answer_text
     final = _final(answer_text) if answer_text is not None else None
     result.finished = final is not None
     relaxed = [r for r in (final or {}).get("relax", []) if r in rules.active(request.limits)]
@@ -90,7 +143,6 @@ async def run(model: ChatModel, tools: RecipeTools, estimator: Estimator, reques
     result.chosen = chosen[: request.count]
     # Only the rules that were really needed: a relaxed rule the kept recipes all meet is not relaxed.
     result.relaxed = [r for r in relaxed if not all(rules.passes(c.get("estimate"), request.limits) for c in result.chosen)]
-    return result
 
 
 async def _call_tool(call: ToolCall, tools, estimator, request: Request, pool: dict, result: Result) -> dict:
