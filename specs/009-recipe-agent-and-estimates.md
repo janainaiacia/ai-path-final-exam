@@ -75,7 +75,7 @@ The orchestrator graph also has a name now, "orchestrator". On Langfuse it is th
 
 ## Not in this step
 
-- No translation, no speed targets, and no failure rules. They come in later steps.
+- No translation, no speed rules, and no failure rules. They come in later steps.
 
 ## After I build it
 
@@ -88,5 +88,5 @@ Built on 2026-12-02.
 - "Give me 5 chicken dinners under 30 minutes" had only 3 recipes under 30 minutes after the first search. The agent searched twice more and found 5.
 - The first estimate calls were very slow: up to 73 seconds for 10 recipes, because the model reasoned before it answered. Now the estimate call turns off the reasoning. It takes about 3 seconds, and the numbers are in the same range.
 - In the first try, "How does the prep time of the first compare to the second?" got a wrong answer. The reply before it had named the recipes in a different order than the cards, so the model took the wrong "second". Now the reply keeps the order of the cards, and the compare data has the position on screen. The second try answered "about 15 minutes of prep, and the second about 10", which matches the saved rows.
-- A turn with the agent took about 30 seconds and about 25K tokens. All my tests of this step on the real model cost about $0.08. The slowest part now is the read-the-message call, which also reasons, and took 2 to 18 seconds. The speed targets come in a later step.
+- A turn with the agent took about 30 seconds and about 25K tokens. All my tests of this step on the real model cost about $0.08. The slowest part now is the read-the-message call, which also reasons, and took 2 to 18 seconds. The speed rules come in a later step.
 - 140 tests pass, 36 of them new: the estimate rows (the split kept or dropped, a missing or impossible number, a saved row reused, 10 recipes in one call, the first row wins), the first search (the prefer words, the number asked, 10 recipes with a rule, the good-enough check, "faster" against the shown recipe), the agent (it searches again with the same avoid list, no chat history, 3 tools, at most 3 searches and 6 model calls, a relaxed time rule while the carbs rule stays, an unknown id dropped), and the API (the numbers on cards, compare, and the full recipe, and no numbers instead of zeros).

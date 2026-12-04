@@ -619,3 +619,63 @@ Each decision says:
 - **Why:** on Langfuse, the span that holds every node of the turn had LangGraph's default name, "LangGraph". Now the tree shows turn → orchestrator → the nodes, so it is clear which part is the orchestrator.
 - **Not chosen:** adding "orchestrator" to each node name, as in the teacher's example. The names on the trace screen and in the chat steps would get long.
 - **Spec:** 014
+
+## Step 015 — When things fail, and speed
+
+### One rule for every model call
+
+- **Decision:** every model call goes through one function, `with_fallback` in `api/llm.py`. It tries DeepSeek (OpenRouter moves to Gemini by itself when DeepSeek is down), DeepSeek one more time, then Gemini. A call that raises (a timeout, a provider error) and an answer that does not fit its shape are both a failed try. When every try failed, the caller uses its safe default. The OpenAI client's own retries are off.
+- **Why:** before, each call had its own handling, and most had none: a broken answer from the read call became `other` without a second try, and an error from the provider stopped the turn. With one function, every call has the same rule, and a test can check it once with a fake model.
+- **Not chosen:** keeping the client's own retries. They wait and try again without knowing how much time the message has left, and they never change the model.
+- **Spec:** 015
+
+### Data calls ask for a JSON schema, and Pydantic checks the answer
+
+- **Decision:** the read call, the estimate, the translation, and the missing lines send a JSON schema made from a Pydantic model (`api/answers.py`), and they ask OpenRouter only for providers that can follow it (`require_parameters`). The answer must fit the same Pydantic model, or the try failed. The schema is not strict, and the models check only the shape, such as `kind` being one of the five kinds. The code that reads the answer still cleans each value, as before.
+- **Why:** a strict schema cannot describe the open lists of the read call, such as the other names of a food. A schema that checked every value would turn a small mistake, such as one estimate with an impossible number, into a retry of the whole call. That mistake is already handled by dropping only that value.
+- **Not chosen:** a schema for the reply call. Its answer is text for the person: it still asks for a JSON object, and only `message` must be there.
+- **Spec:** 015
+
+### A reply that is not JSON is a broken answer
+
+- **Decision:** when the reply call answers with plain text, it is a failed try, like any other call. After three tries, the reply is the fixed message.
+- **Why:** spec 015 has one rule for every call. Before, step 010 used plain text as the message, but that text could be half a JSON object.
+- **Spec:** 015, replaces the plain-text reply of step 010
+
+### When the read fails, no model writes the reply
+
+- **Decision:** when every try of the read call failed, the message is `other`, the rules do not change, and the reply is the fixed "Can you say it in another way?" in the session language, with no reply call. The language of a first message comes from lingua, which calls no model.
+- **Why:** if the read failed three times, the model is probably down, so a reply call would fail too and only add time. Without lingua, a failed first message would set the chat to English.
+- **Spec:** 015
+
+### The 2 minutes are a deadline for the whole message
+
+- **Decision:** the API starts a deadline of 2 minutes for each message. Each model call gets only the time that is left as its timeout. Calls before the reply keep 10 seconds for the reply, and the recipe agent thinks again only when 15 seconds are left besides that. A call with less than 2 seconds is not started. The deadline lives in a Python context variable, so the nodes, the estimator, and the agent see it without a new argument.
+- **Why:** a fixed timeout for each call does not add up: three tries of 30 seconds is already more than the message has. With one deadline, a slow step leaves less time for the next ones, and the reply still has time at the end.
+- **Changed in the same step:** the first limit was 45 seconds. In the exam conversation, "read the message" took 26 seconds on the pick turn, so the picture had only 8 seconds left and the turn came back without it. With 2 minutes, a slow read no longer costs the picture.
+- **Spec:** 015
+
+### The translation has its own call, side by side with the picture
+
+- **Decision:** on a `confirm` turn, "open the recipe" goes to two nodes at the same time: "make the picture" and "translate the recipe". The reply waits for both. Each node writes its own field (`picture`, `translated`), and the reply puts the recipe together, because two nodes at the same time cannot write the same field. The translation call has no reasoning.
+- **Why:** before, the reply call wrote the message and the whole recipe, and it ran after the picture. In the before run, that reply call took 12 seconds. The translation call alone took 2 seconds, while the picture took 7.
+- **Spec:** 015, and spec 010, Changes 2026-12-04
+
+### The picture tries one more time, with no fallback model
+
+- **Decision:** the image model gets a second try, inside the time that is left. There is no second image model.
+- **Why:** the image model has no fallback on OpenRouter's list, and a second image model would draw in another style. Without a picture, the recipe still shows, and the next pick tries again.
+- **Spec:** 015
+
+### The screen gets the steps from POST /chat/stream
+
+- **Decision:** a new endpoint, `POST /chat/stream`, answers with one JSON object per line: a step each time a node of the graph finishes, with the session language once it is known, and then the reply. The turn runs in its own task, so it is saved even when the screen closes. `POST /chat` stays, for Swagger and the tests. The answer has the header `X-Accel-Buffering: no`, so nginx sends each line right away.
+- **Why:** LangGraph's `astream` with `stream_mode=["updates", "values"]` gives each node when it finishes, and the final state, in one run. One JSON per line is simple to read in the browser with `fetch`.
+- **Not chosen:** Server-Sent Events with `EventSource`. It can only send GET requests, and a message needs a POST body. A WebSocket is more than this needs: the screen only listens.
+- **Spec:** 015
+
+### A Langfuse error does not stop the turn
+
+- **Decision:** the API opens the trace of a turn with `safe_turn`. If Langfuse fails when the trace starts, the turn runs with no trace id. If it fails when the trace ends or saves the reply, the error is only logged.
+- **Why:** the traces are for me, not for the person. Langfuse already sends its data in the background, so a Langfuse that is down only failed when the trace started or ended.
+- **Spec:** 015

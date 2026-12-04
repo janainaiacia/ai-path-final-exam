@@ -14,7 +14,8 @@ from typing import Protocol
 from psycopg.rows import dict_row
 
 import prompts
-from llm import ChatModel
+from answers import EstimateAnswer
+from llm import PRIMARY, ChatModel, parsed, with_fallback
 from recipe_tools import RecipeTools
 from store import Connect
 
@@ -124,14 +125,18 @@ class Estimator:
         return result
 
     async def _ask(self, recipes: list[dict]) -> tuple[dict[int, dict], int, str, float]:
+        """One call for at most 10 recipes. When every try failed, no row: the screen says "not available"."""
         # No reasoning: a guess from the recipe text does not need it, and with it one call took
         # over a minute for 10 recipes. Without it, about 3 seconds, with numbers in the same range.
-        answer = await self._model.complete(
-            prompts.estimate([_short(r) for r in recipes]), temperature=0, json=True, think=False,
-            name="estimate recipes",
-        )
         wanted = {r["id"] for r in recipes}
-        return parse(answer.text, wanted), answer.tokens, answer.model, answer.cost
+        tried = await with_fallback(
+            "estimate recipes",
+            lambda chosen, timeout: self._model.complete(
+                prompts.estimate([_short(r) for r in recipes]), temperature=0, think=False, schema=EstimateAnswer,
+                model=chosen, timeout=timeout, name="estimate recipes"),
+            lambda answer: (parsed(EstimateAnswer)(answer), parse(answer.text, wanted))[1],
+        )
+        return tried.value or {}, tried.tokens, tried.model or PRIMARY, tried.cost
 
 
 def parse(text: str, wanted: set[int]) -> dict[int, dict]:

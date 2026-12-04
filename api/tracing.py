@@ -79,6 +79,54 @@ class NoTracing:
         pass
 
 
+@contextmanager
+def safe_turn(tracing: Tracing, session_id: str, message: str) -> Iterator[Turn]:
+    """Spec 015: if Langfuse fails, the turn still works, and the person still gets the reply.
+
+    Only the trace of that turn is lost. An error of the turn itself is not hidden: it goes on as usual.
+    """
+    import logging
+
+    log = logging.getLogger("tastyai")
+    try:
+        manager = tracing.turn(session_id, message)
+        traced = manager.__enter__()
+    except Exception:
+        log.exception("Langfuse failed to start the trace. This turn has no trace.")
+        yield Turn(None)
+        return
+    try:
+        yield _SafeTurn(traced)
+    except BaseException as error:
+        try:
+            if manager.__exit__(type(error), error, error.__traceback__):
+                return
+        except Exception:
+            log.exception("Langfuse failed to end the trace.")
+        raise
+    else:
+        try:
+            manager.__exit__(None, None, None)
+        except Exception:
+            log.exception("Langfuse failed to end the trace.")
+
+
+class _SafeTurn(Turn):
+    """The same Turn, but finish() never stops the reply."""
+
+    def __init__(self, inner: Turn):
+        super().__init__(inner.trace_id, inner.callbacks, inner._span)
+        self._inner = inner
+
+    def finish(self, reply: str) -> None:
+        try:
+            self._inner.finish(reply)
+        except Exception:
+            import logging
+
+            logging.getLogger("tastyai").exception("Langfuse failed to save the reply in the trace.")
+
+
 def _export(span) -> bool:
     """What goes to Langfuse: its own spans and the model calls, and the client side of each MCP tool call.
 

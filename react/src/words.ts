@@ -30,6 +30,23 @@ const EN = {
   choose: "Choose this recipe",
   // The message a click on a card adds to the chat. {title} is the card title.
   pick: "I'll take {title}",
+  // Spec 015: when every try of the translation failed, the recipe shows in English with this note.
+  englishNote: "The translation is not available right now, so the recipe is in English.",
+  // Spec 015: the steps the screen shows while a message runs, by node of the graph. The recipe agent's
+  // nodes share one name. A node that is not here, such as "load memory", is not shown.
+  stepNames: {
+    "read the message": "Reading your message",
+    search: "Searching recipes",
+    "recipe agent": "Looking for better recipes",
+    think: "Looking for better recipes",
+    "use the tools": "Looking for better recipes",
+    estimate: "Estimating times and nutrition",
+    compare: "Comparing the recipes",
+    "open the recipe": "Opening the recipe",
+    "make the picture": "Making the picture",
+    "translate the recipe": "Translating the recipe",
+    reply: "Writing the reply",
+  } as Record<string, string>,
 };
 
 export type Words = typeof EN;
@@ -61,6 +78,20 @@ const WORDS: Record<string, Words> = {
     totalNote: "Total es el tiempo hasta que el plato está listo para comer.",
     choose: "Elegir esta receta",
     pick: "Me quedo con {title}",
+    englishNote: "La traducción no está disponible ahora, así que la receta está en inglés.",
+    stepNames: {
+      "read the message": "Leyendo tu mensaje",
+      search: "Buscando recetas",
+      "recipe agent": "Buscando mejores recetas",
+      think: "Buscando mejores recetas",
+      "use the tools": "Buscando mejores recetas",
+      estimate: "Estimando tiempos y nutrición",
+      compare: "Comparando las recetas",
+      "open the recipe": "Abriendo la receta",
+      "make the picture": "Haciendo la imagen",
+      "translate the recipe": "Traduciendo la receta",
+      reply: "Escribiendo la respuesta",
+    },
   },
   pt: {
     option: "Opção",
@@ -87,8 +118,28 @@ const WORDS: Record<string, Words> = {
     totalNote: "Total é o tempo até o prato ficar pronto para comer.",
     choose: "Escolher esta receita",
     pick: "Vou escolher {title}",
+    englishNote: "A tradução não está disponível agora, então a receita está em inglês.",
+    stepNames: {
+      "read the message": "Lendo sua mensagem",
+      search: "Buscando receitas",
+      "recipe agent": "Buscando receitas melhores",
+      think: "Buscando receitas melhores",
+      "use the tools": "Buscando receitas melhores",
+      estimate: "Estimando tempos e nutrição",
+      compare: "Comparando as receitas",
+      "open the recipe": "Abrindo a receita",
+      "make the picture": "Fazendo a imagem",
+      "translate the recipe": "Traduzindo a receita",
+      reply: "Escrevendo a resposta",
+    },
   },
 };
+
+/** The names of the steps that finished, in order, each name once (spec 015). */
+export function stepNames(nodes: string[], language: string | null | undefined): string[] {
+  const names = words(language).stepNames;
+  return [...new Set(nodes.map((node) => names[node]).filter((name): name is string => Boolean(name)))];
+}
 
 /** The words for a language. Any other language gets English. */
 export function words(language: string | null | undefined): Words {

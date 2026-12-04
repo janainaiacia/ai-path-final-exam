@@ -71,7 +71,7 @@ For the fallback, I chose `google/gemini-3.1-flash-lite`. It is newer and better
 
 - No full read-the-message call, no full search, and no recipe agent.
 - No estimates, no memory, no translation, and no picture.
-- No rules for when a call fails, and no speed targets.
+- No rules for when a call fails, and no speed rules.
 - No React screens.
 
 These come in later steps.

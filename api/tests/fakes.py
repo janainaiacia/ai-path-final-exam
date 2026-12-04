@@ -49,9 +49,14 @@ class FakeModel:
     - the missing lines: the next item of `retries`.
     - the recipe agent: the next step of `agent`.
     - describe the dish: the next item of `descriptions`, or DEFAULT_DESCRIPTION. An exception item is raised.
+    - translate the recipe: the next item of `translations`, or {} (every line missing).
+    - `broken` (spec 015): call name -> how many tries of that call answer with broken JSON. When the
+      value is an exception, every try raises it, like a provider that is down.
+    `tries` keeps (name, model) of every call, so a test sees the retry and the fallback.
     """
 
-    def __init__(self, *labels: dict, agent=(), estimates=None, replies=(), retries=(), descriptions=(), name="fake"):
+    def __init__(self, *labels: dict, agent=(), estimates=None, replies=(), retries=(), descriptions=(), name="fake",
+                 translations=(), broken=None):
         self.labels = list(labels)
         self.agent_steps = list(agent)
         self.estimates = ESTIMATES if estimates is None else estimates
@@ -65,13 +70,34 @@ class FakeModel:
         self.descriptions = list(descriptions)
         self.describe_calls = []
         self.names = []
+        self.translations = list(translations)
+        self.translate_calls = []
+        self.broken = dict(broken or {})
+        self.tries = []
         self._ids = count(1)
+
+    def _broken(self, name) -> bool:
+        """True when this try of the call must fail. An exception in `broken` is raised on every try."""
+        value = self.broken.get(name)
+        if isinstance(value, Exception):
+            raise value
+        if value:
+            self.broken[name] = value - 1
+            return True
+        return False
 
     async def complete(self, messages, temperature, json_mode=False, think=True, model=None, **kwargs):
         json_mode = json_mode or kwargs.get("json", False)
         # The name of each call in the trace (spec 014), in order.
         self.names.append(kwargs.get("name"))
+        self.tries.append((kwargs.get("name"), model))
+        if self._broken(kwargs.get("name")):
+            return Answer('{"broken": ', tokens=10, model=model or self.name, cost=0.00001)
         system = messages[0]["content"]
+        if system.startswith("You translate one recipe"):
+            self.translate_calls.append({"model": model, "request": json.loads(messages[1]["content"])})
+            item = self.translations.pop(0) if self.translations else {}
+            return Answer(json.dumps(item, ensure_ascii=False), tokens=90, model=model or self.name, cost=0.0002)
         if system == prompts.ESTIMATE:
             ids = [r["id"] for r in json.loads(messages[1]["content"])["recipes"]]
             self.estimate_calls.append(ids)
@@ -95,7 +121,10 @@ class FakeModel:
             return Answer(json.dumps(reply, ensure_ascii=False), tokens=50, model=self.name, cost=0.0002)
         return Answer(json.dumps(self.labels.pop(0)), tokens=100, model=self.name, cost=0.0003)
 
-    async def complete_with_tools(self, messages, tools, temperature, name=None):
+    async def complete_with_tools(self, messages, tools, temperature, name=None, model=None, timeout=None):
+        self.tries.append((name, model))
+        if self._broken(name):
+            return ToolAnswer("not an answer", [], tokens=10, model=model or self.name)
         self.agent_calls.append([dict(m) for m in messages])
         step = self.agent_steps.pop(0)
         if isinstance(step, dict):
@@ -182,3 +211,9 @@ class SeededGraph:
         if turn.get("always"):
             self.memory.seed(turn["always"])
         return await self.graph.ainvoke(turn, config=config)
+
+    async def astream(self, turn: dict, config: dict | None = None, **kwargs):
+        if turn.get("always"):
+            self.memory.seed(turn["always"])
+        async for chunk in self.graph.astream(turn, config=config, **kwargs):
+            yield chunk

@@ -6,9 +6,12 @@ import { Check } from "./icons";
  * Spec 011: the full recipe after a pick, in the person's language. Every number is estimated by AI.
  * The split of prep and cook shows only when it was kept (spec 009). Notes show only when there are notes.
  * The picture of the dish (spec 013) sits beside the title. A recipe without a picture shows the title alone.
+ * A recipe in English in a chat in another language has a short note, in the chat language (spec 015).
  */
-export function FullRecipe({ recipe }: { recipe: Recipe }) {
+export function FullRecipe({ recipe, chatLanguage }: { recipe: Recipe; chatLanguage?: string | null }) {
   const w = words(recipe.language);
+  // Spec 015: the translation failed, so the recipe is in English in a chat in another language.
+  const inEnglish = Boolean(chatLanguage) && chatLanguage !== "en" && recipe.language === "en";
   const e = recipe.estimate;
   return (
     <article className="recipe">
@@ -24,6 +27,7 @@ export function FullRecipe({ recipe }: { recipe: Recipe }) {
           )}
           <div className="recipe-head">
             <h2 className="recipe-title">{recipe.title}</h2>
+            {inEnglish && <p className="small muted no-margin" role="note">{words(chatLanguage).englishNote}</p>}
             {e ? (
               <>
                 <div className="chips">

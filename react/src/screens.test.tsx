@@ -61,6 +61,17 @@ describe("the full recipe", () => {
     expect(screen.queryByText("Notas")).toBeNull();
   });
 
+  it("says in the chat language that the recipe is in English when the translation failed (spec 015)", () => {
+    render(<FullRecipe recipe={{ ...RECIPE, language: "en" }} chatLanguage="es" />);
+    expect(screen.getByRole("note").textContent).toBe("La traducción no está disponible ahora, así que la receta está en inglés.");
+    cleanup();
+    render(<FullRecipe recipe={RECIPE} chatLanguage="es" />);
+    expect(screen.queryByRole("note")).toBeNull();
+    cleanup();
+    render(<FullRecipe recipe={{ ...RECIPE, language: "en" }} chatLanguage="en" />);
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
   it("shows only the total when the split was dropped, and the notes when there are notes", () => {
     render(<FullRecipe recipe={{ ...RECIPE, language: "en", notes: ["Can also use thighs."],
       estimate: { ...RECIPE.estimate!, prep_minutes: null, cook_minutes: null } }} />);
@@ -122,6 +133,13 @@ describe("small parts", () => {
 
 const SESSION = "ea5417b1-8f9c-4412-91ce-947a3868381a";
 
+/** The answer of POST /chat/stream (spec 015): a line for each finished node, then the reply. */
+function streamed(reply: unknown, nodes: string[] = [], language: string | null = null): Response {
+  const lines = [...nodes.map((node) => ({ type: "step", node, language })), { type: "reply", reply }];
+  return new Response(lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+    { status: 200, headers: { "Content-Type": "application/x-ndjson" } });
+}
+
 function fakeApi(replies: ChatResponse[]) {
   const sent: { path: string; body?: unknown }[] = [];
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
@@ -132,7 +150,7 @@ function fakeApi(replies: ChatResponse[]) {
     if (path === "/sessions") return json([]);
     if (path === `/sessions/${SESSION}`) return json({ id: SESSION, title: null, language: null });
     if (path === `/sessions/${SESSION}/messages`) return json([]);
-    if (path === "/chat") return json(replies.shift());
+    if (path === "/chat/stream") return streamed(replies.shift());
     if (path === "/memory") return json({ facts: [], picks: [], rules: ["Reply in the language of the chat"] });
     return new Response("{}", { status: 404 });
   });
@@ -164,7 +182,7 @@ describe("the app", () => {
     await screen.findByText("Aquí tienes tres cenas.");
 
     // The first message created the session, then went to POST /chat with that id.
-    expect(sent.find((s) => s.path === "/chat")?.body).toEqual({ session_id: SESSION, message: "Una cena vegana en 20 minutos" });
+    expect(sent.find((s) => s.path === "/chat/stream")?.body).toEqual({ session_id: SESSION, message: "Una cena vegana en 20 minutos" });
     expect(screen.getAllByText("Pizza baja en carbohidratos").length).toBeGreaterThan(0);
     expect(screen.getByText("Español, detected automatically")).toBeTruthy();
     expect(screen.getByText("¿Algo más rápido?")).toBeTruthy();
@@ -191,7 +209,7 @@ describe("the app", () => {
     fireEvent.click(screen.getByText("A low-carb Italian dinner"));
     fireEvent.click(await screen.findByText("¿Cuál tiene menos carbohidratos?"));
     await screen.findByText("La pizza.");
-    expect(sent.filter((s) => s.path === "/chat").map((s) => (s.body as { message: string }).message))
+    expect(sent.filter((s) => s.path === "/chat/stream").map((s) => (s.body as { message: string }).message))
       .toEqual(["A low-carb Italian dinner", "¿Cuál tiene menos carbohidratos?"]);
     expect(screen.getByText("Comparación")).toBeTruthy();
   });
@@ -205,6 +223,59 @@ describe("the app", () => {
     await screen.findByText("¡Buena elección!");
     expect(screen.getByText("Lasaña de calabacín en sartén")).toBeTruthy();
     expect(screen.getByText("Tu receta")).toBeTruthy();
+  });
+
+  it("shows each step in the chat language while the message runs, then the reply (spec 015)", async () => {
+    const encoder = new TextEncoder();
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const send = (event: unknown) => stream.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = url.replace(/^\/api/, "");
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+      if (path === "/sessions" && init?.method === "POST") return json({ id: SESSION });
+      if (path === "/chat/stream") {
+        return new Response(new ReadableStream<Uint8Array>({ start: (c) => { stream = c; } }),
+          { status: 200, headers: { "Content-Type": "application/x-ndjson" } });
+      }
+      if (path === "/memory") return json({ facts: [], picks: [], rules: [] });
+      return json(path === "/sessions" || path.endsWith("/messages") ? [] : { id: SESSION, title: null, language: null });
+    }));
+    render(<App />);
+    fireEvent.change(screen.getByLabelText("Message TastyAI"), { target: { value: "Una cena italiana" } });
+    fireEvent.click(screen.getByLabelText("Send message"));
+    await waitFor(() => expect(stream).toBeTruthy());
+
+    // "load memory" is not shown. After "read the message", the language is known.
+    send({ type: "step", node: "load memory", language: null });
+    send({ type: "step", node: "read the message", language: "es" });
+    send({ type: "step", node: "search", language: "es" });
+    const steps = await screen.findByLabelText("Steps so far");
+    await waitFor(() => expect(within(steps).getAllByRole("listitem").map((li) => li.textContent))
+      .toEqual(["Leyendo tu mensaje", "Buscando recetas"]));
+    // The recipe agent's nodes share one name, shown once.
+    for (const node of ["recipe agent", "think", "use the tools", "think"]) send({ type: "step", node, language: "es" });
+    await waitFor(() => expect(within(steps).getAllByRole("listitem")).toHaveLength(3));
+
+    send({ type: "reply", reply: { reply: "Aquí tienes.", kind: "new", language: "es", quick_replies: [], steps: STEPS,
+      cards: null, compared: null, recipe: null } });
+    stream.close();
+    await screen.findByText("Aquí tienes.");
+    expect(screen.queryByLabelText("Steps so far")).toBeNull();
+  });
+
+  it("shows the error when the turn breaks on the way", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+      if (url === "/api/chat/stream") {
+        return new Response(JSON.stringify({ type: "error", detail: "The message could not be answered. Please try again." }) + "\n",
+          { status: 200 });
+      }
+      if (url === "/api/sessions" && init?.method === "POST") return json({ id: SESSION });
+      return json(url === "/api/sessions" || url.endsWith("/messages") ? [] : { id: SESSION, title: null, language: null });
+    }));
+    render(<App />);
+    fireEvent.click(screen.getByText("A low-carb Italian dinner"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The message could not be answered"));
   });
 
   it("shows an error when the API fails, and keeps the message on screen", async () => {
@@ -233,7 +304,7 @@ describe("picking a card", () => {
     // The session language comes from the reply, so the button speaks Spanish.
     fireEvent.click(screen.getAllByRole("button", { name: "Elegir esta receta" })[1]);
     await screen.findByText("¡Buena elección!");
-    expect(sent.filter((s) => s.path === "/chat").at(-1)?.body)
+    expect(sent.filter((s) => s.path === "/chat/stream").at(-1)?.body)
       .toEqual({ session_id: SESSION, message: "Me quedo con Lasaña de calabacín en sartén", recipe_id: 872224 });
     expect(screen.getByText("Me quedo con Lasaña de calabacín en sartén")).toBeTruthy();
     expect(screen.getByText("Tu receta")).toBeTruthy();
@@ -258,11 +329,11 @@ describe("a chat that no longer exists", () => {
       if (path === "/sessions") return json([]);
       if (path === `/sessions/${OLD}`) return json({ id: OLD, title: "Old", language: "pt" });
       if (path.endsWith("/messages")) return json([]);
-      if (path === "/chat") {
+      if (path === "/chat/stream") {
         const body = JSON.parse(init!.body as string);
         chats.push(body);
         if (body.session_id === OLD) return json({ detail: "Session not found. Start one with POST /sessions." }, 404);
-        return json({ reply: "Claro, aqui estão outras.", kind: "new", language: "pt", quick_replies: [], steps: STEPS,
+        return streamed({ reply: "Claro, aqui estão outras.", kind: "new", language: "pt", quick_replies: [], steps: STEPS,
           cards: null, compared: null, recipe: null });
       }
       return json({}, 404);
@@ -335,7 +406,7 @@ describe("switching chats while a reply is on its way", () => {
       if (path === `/sessions/${A}/messages`)
         return json(replySaved ? [message(1, "user", "Pasta please"), message(2, "assistant", "Here is pasta for A.")] : []);
       if (path === `/sessions/${B}/messages`) return json([message(3, "user", "Soup please"), message(4, "assistant", "Soup for B.")]);
-      if (path === "/chat" && init?.method === "POST") return new Promise<Response>((resolve) => { answer = resolve; });
+      if (path === "/chat/stream" && init?.method === "POST") return new Promise<Response>((resolve) => { answer = resolve; });
       return json({});
     }));
 
@@ -353,7 +424,7 @@ describe("switching chats while a reply is on its way", () => {
     expect((screen.getByLabelText("Message TastyAI") as HTMLInputElement).disabled).toBe(false);
 
     replySaved = true;
-    answer(json({ reply: "Here is pasta for A.", kind: "new", language: "en", quick_replies: ["Something faster?"],
+    answer(streamed({ reply: "Here is pasta for A.", kind: "new", language: "en", quick_replies: ["Something faster?"],
       steps: STEPS, cards: null, compared: null, recipe: null }));
     await waitFor(() => expect(screen.queryByText("Here is pasta for A.")).toBeNull());
     await new Promise((r) => setTimeout(r, 50));
@@ -472,7 +543,7 @@ describe("memory in Insights", () => {
     memoryApi();
     const fetchMemory = globalThis.fetch;
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
-      url.endsWith("/chat") ? new Response(JSON.stringify(replies.shift()), { status: 200 }) : fetchMemory(url, init)));
+      url.endsWith("/chat/stream") ? streamed(replies.shift()) : fetchMemory(url, init)));
     window.location.hash = `#/s/${A}`;
     render(<App />);
     await screen.findByText("Mira estas.");

@@ -3,15 +3,18 @@
 load memory --> read the message --kind--> search (new, refine) --good enough--> estimate --> reply --> save memory
                                                                 --not enough--> recipe agent --> estimate
                                            compare               ------------------------------> reply
-                                           open recipe (confirm) --> make the picture ---------->
+                                           open recipe (confirm) --> make the picture + translate -->
                                            (other) ---------------------------------------------->
 
 Spec 009 added the recipe agent and the estimates. The first search is ordinary code. The
 agent runs only when the first search was not good enough.
 Spec 012 added long-term memory: the first node loads it, and the last node saves it.
 Spec 013 added the picture of the dish. It runs before the reply, while the recipe is still in English.
+Spec 015: every model call has the fallback rule and a safe default. On a confirm, the picture and
+the translation run at the same time, in two nodes side by side.
 """
 
+import asyncio
 import json
 import logging
 import operator
@@ -28,8 +31,10 @@ import pictures
 import prompts
 import rules
 import translate
+import words
+from answers import ReadAnswer, ReplyAnswer
 from estimates import Estimator
-from llm import ChatModel
+from llm import ChatModel, parsed, with_fallback
 from memory import Memory
 from pictures import ImageModel, PictureTable
 from recipe_tools import RecipeTools
@@ -98,6 +103,12 @@ class Turn(TypedDict, total=False):
     quick_replies: list[str]
     # For a confirm in another language: whether every line was translated, and which ones were missing.
     translation: dict
+    # Spec 015: filled by "translate the recipe" and "make the picture", which run at the same time.
+    # The translated recipe with its language, and the address of the picture. None when there is none.
+    translated: dict | None
+    picture: str | None
+    # Spec 015: True when every try of the read call failed. Then the message is "other".
+    read_failed: bool
     # Spec 012: long-term memory. "load memory" fills these from the semantic and episodic tables.
     saved_facts: list[dict]
     # The last picked dishes, newest first: {"recipe_id", "title", "picked_at"}.
@@ -143,16 +154,20 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         shown_ids = {r["recipe_id"] for r in turn["shown"]}
         if turn.get("picked_id") in shown_ids:
             return _picked(turn, started)
-        answer = await model.complete(
-            prompts.read_message(
-                turn["history"], turn["message"], turn["shown"], turn.get("always", {}), turn.get("this_meal", {}),
-                mem.summary(turn.get("picks", [])),
+        tried = await with_fallback(
+            "read the message",
+            lambda chosen, timeout: model.complete(
+                prompts.read_message(
+                    turn["history"], turn["message"], turn["shown"], turn.get("always", {}), turn.get("this_meal", {}),
+                    mem.summary(turn.get("picks", [])),
+                ),
+                temperature=0, schema=ReadAnswer, model=chosen, timeout=timeout, name="read the message",
             ),
-            temperature=0,
-            json=True,
-            name="read the message",
+            parsed(ReadAnswer),
         )
-        data = _json(answer.text)
+        if tried.failed:
+            return _not_read(turn, started, tried)
+        data = tried.value.model_dump()
         kind = data.get("kind") if data.get("kind") in KINDS else "other"
         # The model suggests, and the code decides: only ids that this chat really showed.
         refers_to = [i for i in _ints(data.get("refers_to")) if i in shown_ids]
@@ -180,7 +195,8 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             # A "new" message starts the meal again, so all of its rules are new.
             "newest_rules": rules.newest_rules({} if kind == "new" else turn.get("this_meal", {}), this_meal),
             "new_avoids": rules.new_avoids(turn.get("always", {}), turn.get("this_meal", {}), always, this_meal),
-            "steps": [_step("read the message", "model call", started, answer.tokens, answer.model, answer.cost)],
+            "read_failed": False,
+            "steps": [_step("read the message", "model call", started, tried.tokens, tried.model, tried.cost)],
         }
 
     async def search(turn: Turn) -> dict:
@@ -323,41 +339,77 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
 
         First the chat model describes how the dish looks, then the image model draws it. Both get only
         the recipe data, never the person's message. If the description fails, the ingredient names
-        are used. If the image model fails, the recipe shows without a picture, and the next pick tries again.
+        are used. If the image model fails twice, the recipe shows without a picture, and the next pick
+        tries again. Spec 015: it runs at the same time as "translate the recipe", and it returns only
+        the picture's address, so the two nodes do not write the same field.
         """
         recipe = turn.get("recipe")
         if not recipe:
-            return {"steps": []}
+            return {"picture": None, "steps": []}
         started = time.perf_counter()
         if await saved_pictures.saved_ids([recipe["id"]]):
-            return {"recipe": {**recipe, "image": pictures.address(recipe["id"])},
-                    "steps": [_step("reuse the picture", "function", started)]}
-        steps = []
-        description = ""
-        try:
-            description, answer = await pictures.describe(model, recipe)
-            steps.append(_step("describe the dish", "model call", started, answer.tokens, answer.model, answer.cost))
-        except Exception:
-            # The picture is still made, from the ingredient names.
-            log.exception("the dish of recipe %s was not described", recipe["id"])
-            steps.append(_step("describe the dish", "model call", started))
+            return {"picture": pictures.address(recipe["id"]), "steps": [_step("reuse the picture", "function", started)]}
+        description, described = await pictures.describe(model, recipe)
+        steps = [_step("describe the dish", "model call", started, described.tokens, described.model, described.cost)]
         started = time.perf_counter()
         prompt = pictures.prompt_for(recipe, description)
         # So I can see why a picture looks the way it does.
         log.info("picture prompt for recipe %s: %s", recipe["id"], prompt)
-        try:
-            made = await images.make(prompt)
-            await saved_pictures.save(recipe["id"], pictures.shrink(made.data), made.model)
-        except Exception:
-            log.exception("the picture of recipe %s was not made", recipe["id"])
-            return {"steps": steps + [_step("make the picture", "model call", started, model=pictures.IMAGE_MODEL)]}
-        return {"recipe": {**recipe, "image": pictures.address(recipe["id"])},
-                "steps": steps + [_step("make the picture", "model call", started, model=made.model, cost=made.cost)]}
+        made = await with_fallback(
+            "make the picture",
+            lambda _, timeout: asyncio.wait_for(images.make(prompt), timeout),
+            lambda picture: picture,
+            # The image model has no fallback model: it tries one more time.
+            tries=(pictures.IMAGE_MODEL, pictures.IMAGE_MODEL),
+        )
+        if made.failed:
+            return {"picture": None,
+                    "steps": steps + [_step("make the picture", "model call", started, model=pictures.IMAGE_MODEL)]}
+        await saved_pictures.save(recipe["id"], pictures.shrink(made.value.data), made.value.model)
+        return {"picture": pictures.address(recipe["id"]),
+                "steps": steps + [_step("make the picture", "model call", started, model=made.value.model,
+                                        cost=made.cost)]}
+
+    async def translate_recipe(turn: Turn) -> dict:
+        """Spec 015: the picked recipe in the session language, at the same time as the picture.
+
+        A saved translation is reused. When every try failed, the recipe shows in English with a
+        short note, and nothing is saved, so the next pick of this recipe tries again (spec 010).
+        """
+        recipe = turn.get("recipe")
+        language = turn.get("language") or lang.DEFAULT
+        if not recipe or language == "en":
+            return {"translated": None}
+        started = time.perf_counter()
+        saved = await translations.read(recipe["id"], language)
+        if saved is not None:
+            return {"translated": {**saved, "language": language},
+                    "translation": {"complete": True, "missing": [], "reused": True},
+                    "steps": [_step("reuse the translation", "function", started)]}
+        done = await translate.translate_recipe(model, recipe, language)
+        if done is None:
+            return {"translated": None, "translation": {"complete": False, "missing": ["all"], "reused": False},
+                    "steps": [_step("translate the recipe", "model call", started)]}
+        tokens, cost, first_model = done.first
+        steps = [_step("translate the recipe", "model call", started, tokens, first_model, cost)]
+        if done.retried:
+            steps.append(_step("translate the missing lines", "model call", started, done.tokens, done.model, done.cost))
+        if done.complete:
+            await translations.save(recipe["id"], language, done.recipe, first_model or "")
+        return {"translated": {**done.recipe, "language": language},
+                "translation": {"complete": done.complete, "missing": done.missing, "reused": False},
+                "steps": steps}
 
     async def reply(turn: Turn) -> dict:
         started = time.perf_counter()
         kind = turn["kind"]
         language = turn.get("language") or lang.DEFAULT
+        cards = turn.get("cards", [])
+        recipe = _final_recipe(turn)
+        if turn.get("read_failed"):
+            # Spec 015: the message was not read, so nothing ran. The reply asks the person to say it again.
+            return {"reply": words.fixed("say_again", language), "quick_replies": [],
+                    "steps": [_step("write the reply", "function", started)], **({"recipe": recipe} if recipe else {})}
         # A "new" message starts a new topic, so the earlier messages are not sent.
         history = [] if kind == "new" else turn["history"]
         data = {
@@ -368,7 +420,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
                 for c in turn.get("compared", [])
             ]},
             "confirm": lambda: {
-                "chosen recipe": turn["recipe"]["title"] if turn.get("recipe") else None,
+                "chosen recipe": recipe["title"] if recipe else None,
                 "options": turn.get("options", []),
             },
             "other": lambda: {},
@@ -381,45 +433,34 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
 
         # What the reply call writes besides the message (spec 010). English recipes are not translated.
         fields = ["message", "quick_replies"]
-        cards = turn.get("cards", [])
         if kind in ("new", "refine") and cards and language != "en":
             fields.append("titles")
-        recipe = turn.get("recipe")
-        saved = None
-        if kind == "confirm" and recipe and language != "en":
-            saved = await translations.read(recipe["id"], language)
-            if saved is None:
-                data["recipe to translate"] = {"title": recipe["title"], **translate.numbered(recipe)}
-                fields.append("recipe")
 
-        answer = await model.complete(prompts.reply(kind, history, turn["message"], data, language, fields),
-                                      temperature=0.5, json=True, name="write the reply")
-        raw = _json(answer.text)
-        message = raw.get("message") if isinstance(raw.get("message"), str) else answer.text.strip()
-        out = {
-            "reply": message.strip(),
-            "quick_replies": [q.strip() for q in raw.get("quick_replies", []) if isinstance(q, str) and q.strip()][:3]
-            if isinstance(raw.get("quick_replies"), list) else [],
-            "steps": [_step("write the reply", "model call", started, answer.tokens, answer.model, answer.cost)],
-        }
+        tried = await with_fallback(
+            "write the reply",
+            lambda chosen, timeout: model.complete(
+                prompts.reply(kind, history, turn["message"], data, language, fields), temperature=0.5, json=True,
+                model=chosen, timeout=timeout, name="write the reply"),
+            lambda answer: (parsed(ReplyAnswer)(answer), _json(answer.text))[1],
+            # The reply is the last call: it can use all the time that is left.
+            keep=0,
+        )
+        out = {"steps": [_step("write the reply", "model call", started, tried.tokens, tried.model, tried.cost)]}
+        if recipe:
+            out["recipe"] = recipe
+        if tried.failed:
+            # Spec 015: a short fixed message, with the cards, the comparison, or the recipe.
+            out |= {"reply": words.fixed_reply(kind, language, bool(cards), bool(recipe), turn.get("options", [])),
+                    "quick_replies": []}
+            return out
+        raw = tried.value
+        out["reply"] = raw["message"].strip()
+        out["quick_replies"] = ([q.strip() for q in raw.get("quick_replies", []) if isinstance(q, str) and q.strip()][:3]
+                                if isinstance(raw.get("quick_replies"), list) else [])
         if "titles" in fields:
             # The translated title is the title the card shows and the one saved as shown (spec 010).
             titles = raw.get("titles") if isinstance(raw.get("titles"), dict) else {}
             out["cards"] = [{**c, "title": _title(titles.get(str(c["id"])), c["title"])} for c in cards]
-        if recipe:
-            out["recipe"] = {**recipe, "language": "en"}
-            if saved is not None:
-                out["recipe"] = {**recipe, **saved, "language": language}
-                out["translation"] = {"complete": True, "missing": [], "reused": True}
-            elif "recipe" in fields:
-                started = time.perf_counter()
-                done = await translate.complete_translation(model, recipe, language, raw.get("recipe"), answer.model)
-                if done.retried:
-                    out["steps"].append(_step("translate the missing lines", "model call", started, done.tokens, done.model, done.cost))
-                if done.complete:
-                    await translations.save(recipe["id"], language, done.recipe, answer.model)
-                out["recipe"] = {**recipe, **done.recipe, "language": language}
-                out["translation"] = {"complete": done.complete, "missing": done.missing, "reused": False}
         return out
 
     graph = StateGraph(Turn)
@@ -434,6 +475,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
     graph.add_node("compare", compare)
     graph.add_node("open the recipe", open_recipe)
     graph.add_node("make the picture", make_picture)
+    graph.add_node("translate the recipe", translate_recipe)
     graph.add_node("reply", reply)
     graph.add_node("save memory", save_memory)
     graph.add_edge(START, "load memory")
@@ -462,8 +504,11 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         {"think": "think", "choose": "choose"},
     )
     graph.add_edge("choose", "estimate")
+    # Spec 015: the picture and the translation run at the same time. The reply waits for both.
     graph.add_edge("open the recipe", "make the picture")
-    for node in ("estimate", "compare", "make the picture"):
+    graph.add_edge("open the recipe", "translate the recipe")
+    graph.add_edge(["make the picture", "translate the recipe"], "reply")
+    for node in ("estimate", "compare"):
         graph.add_edge(node, "reply")
     graph.add_edge("reply", "save memory")
     graph.add_edge("save memory", END)
@@ -492,6 +537,42 @@ def _picked(turn: Turn, started: float) -> dict:
         "new_avoids": {},
         "steps": [_step("pick from a card", "function", started)],
     }
+
+
+def _not_read(turn: Turn, started: float, tried) -> dict:
+    """Spec 015: the safe default when every try of the read call failed. The message is "other".
+
+    So no search and no pick happen by mistake. The rules stay as they are. The language comes from
+    lingua, which calls no model: so the first message of a chat still sets the right language.
+    """
+    detected, _ = lang.detect(turn["message"])
+    return {
+        "language": lang.next_language(turn.get("language"), detected, "", turn["message"]),
+        "read_language": "",
+        "asked_language": "",
+        "kind": "other",
+        "search_words": "",
+        "dish_name": "",
+        "refers_to": [],
+        "count": None,
+        "always": rules.merge_always(turn.get("always", {}), {}),
+        "this_meal": rules.clean_this_meal(turn.get("this_meal", {})),
+        "newest_rules": [],
+        "new_avoids": {},
+        "read_failed": True,
+        "steps": [_step("read the message", "model call", started, tried.tokens, tried.model, tried.cost)],
+    }
+
+
+def _final_recipe(turn: Turn) -> dict | None:
+    """The picked recipe, with its translation and its picture, from the two nodes that ran side by side."""
+    recipe = turn.get("recipe")
+    if not recipe:
+        return None
+    out = {**recipe, **(turn.get("translated") or {"language": "en"})}
+    if turn.get("picture"):
+        out["image"] = turn["picture"]
+    return out
 
 
 def _leave_out(turn: Turn) -> list[int]:

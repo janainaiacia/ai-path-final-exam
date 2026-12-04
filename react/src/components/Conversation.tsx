@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import type { Card, Compared, Kind, Recipe } from "../api";
+import type { Card, Compared, Kind, Recipe, StepEvent } from "../api";
+import { stepNames } from "../words";
 import { Comparison } from "./Comparison";
 import { FullRecipe } from "./FullRecipe";
-import { Leaf, Send } from "./icons";
+import { Check, Leaf, Send } from "./icons";
 import { RecipeCards } from "./RecipeCards";
 
 /** One message on screen. A reply can bring cards, a comparison, or the full recipe. */
@@ -28,20 +29,24 @@ interface Props {
   language: string | null;
   quickReplies: string[];
   sending: boolean;
+  /** The steps of the message on its way that already finished (spec 015). */
+  progress?: StepEvent[];
   error: string | null;
   notice?: string | null;
   onSend: (text: string) => void;
   onPick: (card: Card) => void;
 }
 
-export function Conversation({ items, language, quickReplies, sending, error, notice, onSend, onPick }: Props) {
+export function Conversation({ items, language, quickReplies, sending, progress = [], error, notice, onSend, onPick }: Props) {
   const [draft, setDraft] = useState("");
+  // The session language is known after "read the message". Before, the chat language, or English.
+  const done = stepNames(progress.map((s) => s.node), progress.at(-1)?.language ?? language);
   const log = useRef<HTMLDivElement>(null);
 
   // Keep the newest message in view.
   useEffect(() => {
     log.current?.scrollTo?.({ top: log.current.scrollHeight });
-  }, [items.length, sending]);
+  }, [items.length, sending, done.length]);
 
   function submit(text: string) {
     const message = text.trim();
@@ -80,7 +85,7 @@ export function Conversation({ items, language, quickReplies, sending, error, no
                   <RecipeCards cards={item.cards} language={language} onPick={onPick} disabled={sending} />
                 )}
                 {item.compared && item.compared.length > 0 && <Comparison rows={item.compared} language={language} />}
-                {item.recipe && <FullRecipe recipe={item.recipe} />}
+                {item.recipe && <FullRecipe recipe={item.recipe} chatLanguage={language} />}
               </div>
             </div>
           )))
@@ -88,7 +93,14 @@ export function Conversation({ items, language, quickReplies, sending, error, no
         {sending && (
           <div className="bot" aria-live="polite">
             <span className="bot-avatar"><Leaf /></span>
-            <div className="bot-body"><p className="bot-text muted">TastyAI is thinking…</p></div>
+            <div className="bot-body">
+              <p className="bot-text muted">TastyAI is thinking…</p>
+              {done.length > 0 && (
+                <ul className="progress small muted" aria-label="Steps so far">
+                  {done.map((name) => <li key={name}><Check size={12} />{name}</li>)}
+                </ul>
+              )}
+            </div>
           </div>
         )}
         {notice && <p role="status" className="notice">{notice}</p>}

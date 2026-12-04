@@ -18,12 +18,15 @@ from dataclasses import dataclass, field
 import prompts
 import rules
 from estimates import Estimator
-from llm import ChatModel, ToolCall
+from llm import MIN_SECONDS, REPLY_SECONDS, ChatModel, ToolCall, seconds_left, with_fallback
 from recipe_tools import RecipeTools
 from steps import step
 
 MAX_SEARCHES = 3
 MAX_MODEL_CALLS = 6
+# Spec 015: the agent thinks again only when the message still has this long left after it, besides the
+# reply's time, for the estimates of the cards it chooses.
+AFTER_THE_AGENT_SECONDS = 5
 # With a time or nutrition rule, each search brings this many recipes, so some can pass the rule.
 RULE_SEARCH_SIZE = 10
 # Without a rule, a search still brings a few more than needed, so the agent has a choice.
@@ -75,6 +78,8 @@ class Work:
     calls: list[ToolCall] = field(default_factory=list)
     # The model's answer without tool calls. None when it stopped at the limit.
     answer_text: str | None = None
+    # True when every try of a model call failed (spec 015). The agent stops there.
+    stopped: bool = False
 
 
 def begin(request: Request) -> Work:
@@ -85,16 +90,35 @@ def begin(request: Request) -> Work:
 
 
 async def think(model: ChatModel, work: Work) -> list[dict]:
-    """The "think" node: one model call with the three tools. Returns the new steps."""
+    """The "think" node: one model call with the three tools. Returns the new steps.
+
+    Spec 015: with the fallback rule. When every try failed, or the time of the message runs out,
+    the agent stops, and "choose" uses the recipes it found so far.
+    """
     started = time.perf_counter()
-    answer = await model.complete_with_tools(work.messages, prompts.AGENT_TOOLS, temperature=0, name="recipe agent")
+
+    def check(answer):
+        # Tool calls, or a final answer that the code can read. Anything else is a broken answer.
+        if not answer.tool_calls and _final(answer.text) is None:
+            raise ValueError("no tool call and no readable answer")
+        return answer
+
+    tried = await with_fallback(
+        "recipe agent",
+        lambda chosen, timeout: model.complete_with_tools(work.messages, prompts.AGENT_TOOLS, temperature=0,
+                                                          name="recipe agent", model=chosen, timeout=timeout),
+        check,
+    )
     work.model_calls += 1
-    work.calls = answer.tool_calls
-    if answer.tool_calls:
+    answer = tried.value
+    if answer is None:
+        work.calls, work.answer_text, work.stopped = [], None, True
+    elif answer.tool_calls:
+        work.calls = answer.tool_calls
         work.messages.append(_assistant(answer.text, answer.tool_calls))
     else:
-        work.answer_text = answer.text
-    new = step("recipe agent", "agent", started, answer.tokens, answer.model, answer.cost)
+        work.calls, work.answer_text = [], answer.text
+    new = step("recipe agent", "agent", started, tried.tokens, tried.model, tried.cost)
     work.result.steps.append(new)
     return [new]
 
@@ -115,8 +139,10 @@ def wants_tools(work: Work) -> bool:
 
 
 def can_think_again(work: Work) -> bool:
-    """After "use the tools": at most MAX_MODEL_CALLS model calls for one message. Then the code chooses."""
-    return work.model_calls < MAX_MODEL_CALLS
+    """After "use the tools": at most MAX_MODEL_CALLS model calls for one message, and only while the
+    message has time left (spec 015). Then the code chooses."""
+    left = seconds_left(REPLY_SECONDS + AFTER_THE_AGENT_SECONDS)
+    return work.model_calls < MAX_MODEL_CALLS and not work.stopped and (left is None or left > MIN_SECONDS)
 
 
 def choose(work: Work) -> Result:

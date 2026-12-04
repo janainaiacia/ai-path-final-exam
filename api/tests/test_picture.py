@@ -89,7 +89,8 @@ def test_the_description_reads_only_the_recipe_and_goes_into_the_prompt():
 
 def test_a_failed_or_empty_description_still_makes_the_picture_from_the_names():
     for item in (RuntimeError("the chat model is down"), "   "):
-        result, images, table, _ = run(CONFIRM, descriptions=[item])
+        # Every try fails: DeepSeek, DeepSeek again, and Gemini (spec 015).
+        result, images, table, _ = run(CONFIRM, descriptions=[item] * 3)
         assert images.prompts == [prompt_for(RECIPES[121648])]
         assert "describe the dish" in names(result) and 121648 in table.rows
 

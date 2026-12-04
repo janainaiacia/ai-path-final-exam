@@ -114,6 +114,9 @@ a:hover { color: var(--indigo-dark); }
 }
 .bot-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .bot-text { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Spec 015: the steps that finished while a message runs. */
+.progress { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.progress li { display: flex; align-items: center; gap: 6px; }
 .notice { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--chip); color: var(--muted); }
 .error { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--red-light); color: var(--red); }
 

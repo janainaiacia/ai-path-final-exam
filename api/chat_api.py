@@ -3,27 +3,30 @@
 Start it with: uvicorn chat_api:create_app_from_env --factory --host 0.0.0.0 --port 8000
 """
 
+import asyncio
 import json
 import logging
 import os
 import re
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from uuid import UUID
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from estimates import Estimator, PostgresEstimates
 from graph import build_graph
-from llm import ChatModel, OpenRouterChat
+from llm import TURN_SECONDS, ChatModel, OpenRouterChat, time_limit
 from memory import PROCEDURAL, Memory, PostgresMemory
 from pictures import ImageModel, OpenRouterImages, PostgresPictures, address
 from recipe_tools import McpRecipeTools, RecipeTools
 from rules import describe_meal
 from store import Connect, Store
-from tracing import NoTracing, Tracing, by_turn, from_env, steps, totals, untraced
+from tracing import NoTracing, Tracing, by_turn, from_env, safe_turn, steps, totals, untraced
 from translate import PostgresTranslations
 
 log = logging.getLogger("tastyai")
@@ -235,6 +238,8 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
     saved_pictures = PostgresPictures(connect)
     graph = build_graph(model, tools, estimator, translations, memory, images, saved_pictures)
     tracing = tracing or NoTracing()
+    # The turns of POST /chat/stream that still run. A task needs a reference until it ends.
+    running: set[asyncio.Task] = set()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -255,16 +260,69 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
     @app.post("/chat")
     async def chat(request: ChatRequest) -> ChatResponse:
         """Send one message and get the reply. Every message of a chat sends the same session id."""
+        return await _run_turn(request, await _load(request))
+
+    @app.post("/chat/stream", response_class=StreamingResponse,
+              responses={200: {"content": {"application/x-ndjson": {}}}})
+    async def chat_stream(request: ChatRequest) -> StreamingResponse:
+        """The same as POST /chat, but the screen sees each step of the graph when it finishes (spec 015).
+
+        The answer is one JSON object per line: {"type": "step", "node": ..., "language": ...} for each
+        node, then {"type": "reply", "reply": ChatResponse}, or {"type": "error", "detail": ...}.
+        The turn runs on its own, so it is still saved when the screen closes before the end.
+        """
+        loaded = await _load(request)
+        events: asyncio.Queue[dict | None] = asyncio.Queue()
+
+        async def run() -> None:
+            try:
+                response = await _run_turn(request, loaded, events.put)
+                await events.put({"type": "reply", "reply": response.model_dump(mode="json")})
+            except Exception:
+                log.exception("the turn of session %s failed", request.session_id)
+                await events.put({"type": "error", "detail": "The message could not be answered. Please try again."})
+            finally:
+                await events.put(None)
+
+        task = asyncio.create_task(run())
+        running.add(task)
+        task.add_done_callback(running.discard)
+
+        async def lines():
+            while (event := await events.get()) is not None:
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+
+        # nginx in front of the API must send each line right away, not keep them until the end.
+        return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
+
+    async def _load(request: ChatRequest) -> dict:
         loaded = await store.load_turn(request.session_id)
         if loaded is None:
             raise HTTPException(404, "Session not found. Start one with POST /sessions.")
-        # One trace on Langfuse for each message, with the chat's session id (spec 014).
-        with tracing.turn(str(request.session_id), request.message) as traced:
-            turn = await graph.ainvoke(
+        return loaded
+
+    async def _run_turn(request: ChatRequest, loaded: dict,
+                        on_step: Callable[[dict], Awaitable[None]] | None = None) -> ChatResponse:
+        """One turn: the graph, then the saved messages. on_step hears each node when it finishes."""
+        # One trace on Langfuse for each message, with the chat's session id (spec 014). If Langfuse
+        # fails, the turn still runs (spec 015). One message has at most TURN_SECONDS in total.
+        with safe_turn(tracing, str(request.session_id), request.message) as traced, time_limit(TURN_SECONDS):
+            turn: dict = {}
+            language = loaded.get("language")
+            async for mode, chunk in graph.astream(
                 {"session_id": str(request.session_id), "message": request.message,
                  "picked_id": request.recipe_id, **loaded, "steps": []},
-                config={"callbacks": traced.callbacks},
-            )
+                config={"callbacks": traced.callbacks}, stream_mode=["updates", "values"],
+            ):
+                if mode == "values":
+                    turn = chunk
+                    continue
+                for node, update in chunk.items():
+                    # The screen shows the steps in the session language, known after "read the message".
+                    if isinstance(update, dict) and update.get("language"):
+                        language = update["language"]
+                    if on_step is not None:
+                        await on_step({"type": "step", "node": node, "language": language})
             traced.finish(turn["reply"])
 
         kind = turn["kind"]

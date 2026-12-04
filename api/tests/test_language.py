@@ -69,7 +69,8 @@ def test_the_reply_returns_the_message_and_the_quick_replies():
     assert result["quick_replies"] == ["¿Algo más rápido?", "La segunda", "Más opciones"]
 
 
-def test_a_reply_that_is_not_json_is_used_as_the_message():
+def test_a_reply_that_is_not_json_is_tried_again_and_then_the_fixed_message_is_used():
+    # Before spec 015, plain text was used as the message. Now it is a broken answer, like any other call.
     class PlainModel(FakeModel):
         async def complete(self, messages, temperature, **kwargs):
             if messages[0]["content"].startswith("You are TastyAI"):
@@ -81,7 +82,7 @@ def test_a_reply_that_is_not_json_is_used_as_the_message():
     turn = {"session_id": "s", "message": "hi", "history": [], "shown": [], "latest_list": [], "always": {},
             "this_meal": {}, "steps": []}
     result = anyio.run(graph_for(model, FakeTools()).ainvoke, turn)
-    assert result["reply"] == "Plain text." and result["quick_replies"] == []
+    assert result["reply"] == "What would you like to eat?" and result["quick_replies"] == []
 
 
 def test_card_titles_are_translated_and_english_cards_are_not():

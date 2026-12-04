@@ -160,23 +160,74 @@ export class ApiError extends Error {
   }
 }
 
+/** The error of an answer that is not OK, with the API's own words when it sent them. */
+async function apiError(response: Response): Promise<ApiError> {
+  let detail = `The API answered ${response.status}.`;
+  try {
+    const body = await response.json();
+    if (typeof body?.detail === "string") detail = body.detail;
+  } catch {
+    // The body was not JSON. The status is enough.
+  }
+  return new ApiError(detail, response.status);
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(BASE + path, {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
   });
-  if (!response.ok) {
-    let detail = `The API answered ${response.status}.`;
-    try {
-      const body = await response.json();
-      if (typeof body?.detail === "string") detail = body.detail;
-    } catch {
-      // The body was not JSON. The status is enough.
-    }
-    throw new ApiError(detail, response.status);
-  }
+  if (!response.ok) throw await apiError(response);
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+/** One node of the graph that finished (spec 015). language is the session language once it is known. */
+export interface StepEvent {
+  node: string;
+  language: string | null;
+}
+
+type StreamEvent =
+  | ({ type: "step" } & StepEvent)
+  | { type: "reply"; reply: ChatResponse }
+  | { type: "error"; detail: string };
+
+/**
+ * Spec 015: POST /chat/stream answers with one JSON object per line: a "step" each time a node of the
+ * graph finishes, then the "reply". So the screen shows each step while the message runs.
+ */
+async function chatStream(body: object, onStep?: (step: StepEvent) => void): Promise<ChatResponse> {
+  const response = await fetch(BASE + "/chat/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await apiError(response);
+  let reply: ChatResponse | null = null;
+  const read = (line: string) => {
+    if (!line.trim()) return;
+    const event = JSON.parse(line) as StreamEvent;
+    if (event.type === "step") onStep?.({ node: event.node, language: event.language });
+    else if (event.type === "reply") reply = event.reply;
+    else throw new ApiError(event.detail, 500);
+  };
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let end: number;
+    while ((end = buffer.indexOf("\n")) >= 0) {
+      read(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+    }
+  }
+  read(buffer + decoder.decode());
+  if (!reply) throw new ApiError("The answer ended before the reply.", 502);
+  return reply;
 }
 
 export const api = {
@@ -193,10 +244,10 @@ export const api = {
   removeFact: (id: number) => call<void>(`/memory/facts/${id}`, { method: "DELETE" }),
   /** "Clear preferences": every prefer, avoid, and diet. The picked dishes stay. */
   clearPreferences: () => call<void>("/memory/facts", { method: "DELETE" }),
-  /** recipeId is the card the person clicked. The API then picks it without reading the message. */
-  chat: (sessionId: string, message: string, recipeId?: number) =>
-    call<ChatResponse>("/chat", {
-      method: "POST",
-      body: JSON.stringify({ session_id: sessionId, message, ...(recipeId !== undefined ? { recipe_id: recipeId } : {}) }),
-    }),
+  /**
+   * recipeId is the card the person clicked. The API then picks it without reading the message.
+   * onStep hears each step of the graph when it finishes (spec 015).
+   */
+  chat: (sessionId: string, message: string, recipeId?: number, onStep?: (step: StepEvent) => void) =>
+    chatStream({ session_id: sessionId, message, ...(recipeId !== undefined ? { recipe_id: recipeId } : {}) }, onStep),
 };

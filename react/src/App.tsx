@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, type Card, type Fact, type LongTermMemory, type Message, type SessionInfo, type SessionItem } from "./api";
+import { api, ApiError, type Card, type Fact, type LongTermMemory, type Message, type SessionInfo, type SessionItem, type StepEvent } from "./api";
 import { Conversation, type ChatItem } from "./components/Conversation";
 import { Check, Globe, Plus } from "./components/icons";
 import { Insights, type ChatContext, type LastReply } from "./components/Insights";
@@ -38,6 +38,8 @@ export default function App() {
   // The chats with a message on its way, by id. "new" is a chat whose id is not known yet.
   // Each chat has its own: a reply that is still running in one chat does not block another one.
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  // Spec 015: the steps that finished for each message on its way, by the same key as pending.
+  const [progress, setProgress] = useState<Record<string, StepEvent[]>>({});
   const [error, setError] = useState<string | null>(null);
   // A short note that is not an error, such as "that chat no longer exists".
   const [notice, setNotice] = useState<string | null>(null);
@@ -47,13 +49,19 @@ export default function App() {
   // It changes only with the address, never on a redraw, so a reply on its way cannot see a stale value.
   const current = useRef<string | null>(route.id);
 
-  const markPending = (key: string, on: boolean) =>
+  const markPending = (key: string, on: boolean) => {
     setPending((prev) => {
       const next = new Set(prev);
       if (on) next.add(key);
       else next.delete(key);
       return next;
     });
+    setProgress((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onHash = () => {
@@ -153,6 +161,9 @@ export default function App() {
       pendingKey = next;
       markPending(next, true);
     };
+    // Each step goes to the chat the message belongs to, also after the person switched chats.
+    const onStep = (step: StepEvent) =>
+      setProgress((prev) => ({ ...prev, [pendingKey]: [...(prev[pendingKey] ?? []), step] }));
     try {
       if (!id) {
         const fresh = (await api.newSession()).id;
@@ -162,7 +173,7 @@ export default function App() {
       }
       let reply;
       try {
-        reply = await api.chat(id, text, recipeId);
+        reply = await api.chat(id, text, recipeId, onStep);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 404)) throw e;
         // The chat no longer exists, so this message starts a new one. A picked card belonged to
@@ -178,7 +189,7 @@ export default function App() {
           setItems([{ key: `u${key}`, role: "user", content: text }]);
           setNotice("That chat no longer exists, so your message started a new chat.");
         }
-        reply = await api.chat(id, text);
+        reply = await api.chat(id, text, undefined, onStep);
       }
       refreshSessions();
       // Long-term memory is the same in every chat, so it changes even when the person switched chats.
@@ -259,7 +270,7 @@ export default function App() {
               </div>
             </header>
             <Conversation items={items} language={language} quickReplies={quickReplies}
-              sending={sending} error={error} notice={notice} onSend={send} onPick={pick} />
+              sending={sending} progress={progress[route.id ?? "new"]} error={error} notice={notice} onSend={send} onPick={pick} />
           </main>
           <Insights sessionId={route.id} context={context} memory={memory} learned={learned}
             onRemove={removeFact} onClear={clearPreferences} lastReply={lastReply} />

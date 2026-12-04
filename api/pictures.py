@@ -47,11 +47,26 @@ def clean_description(text: str) -> str:
 
 
 async def describe(model, recipe: dict):
-    """The chat model reads the recipe and writes how the finished dish looks (spec 013)."""
-    import prompts
+    """The chat model reads the recipe and writes how the finished dish looks (spec 013).
 
-    answer = await model.complete(prompts.describe_dish(recipe), temperature=0, think=False, name="describe the dish")
-    return clean_description(answer.text), answer
+    With the fallback rule of spec 015. "" when every try failed: then the ingredient names are used.
+    """
+    import prompts
+    from llm import with_fallback
+
+    def check(answer):
+        line = clean_description(answer.text)
+        if not line:
+            raise ValueError("the description is empty")
+        return line
+
+    tried = await with_fallback(
+        "describe the dish",
+        lambda chosen, timeout: model.complete(prompts.describe_dish(recipe), temperature=0, think=False, model=chosen,
+                                               timeout=timeout, name="describe the dish"),
+        check,
+    )
+    return tried.value or "", tried
 
 
 def prompt_for(recipe: dict, description: str = "") -> str:

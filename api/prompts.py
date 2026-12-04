@@ -62,7 +62,6 @@ REPLY_FIELDS = {
     "message": '"message": the reply text',
     "quick_replies": '"quick_replies": 2 or 3 short things the person could say next, in {language_name}, such as "Something faster?" or "The second one"',
     "titles": '"titles": the title of each suggestion in {language_name}, as {{"id": "title"}} with the id from DATA. Translate the dish name, keep a proper name as it is',
-    "recipe": '"recipe": the chosen recipe in {language_name}: {{"title": "...", "ingredients": {{"1": "...", ...}}, "steps": {{...}}, "notes": {{...}}}}. One line for every number in DATA, with the same number, the same amounts and the same meaning. Do not skip, join, or add a line',
 }
 
 LANGUAGE_NAMES = {"en": "English", "es": "Spanish", "pt": "Portuguese"}
@@ -71,7 +70,7 @@ TASKS = {
     "new": "Introduce the suggestions in DATA in a few words. If DATA has no recipes, say that you found nothing close and ask the person to describe the meal in another way.",
     "refine": "Introduce the new suggestions in DATA in a few words. If DATA has no recipes, say that you found no more options.",
     "compare": "Answer the question about the recipes in DATA with their estimates. Total minutes is the time until the dish is ready to eat. For prep or cooking time, use the prep and cook minutes; when a recipe has only the total, use the total and say that it is the total time. If a recipe has no estimate, say that its time and nutrition are not available. 'The first' or 'the second' is the 'position on screen' in DATA.",
-    "confirm": "Say that the chosen recipe is shown below and wish the person a good meal. If DATA has no chosen recipe, nothing was picked: ask in one short question which of the options in DATA they want. If DATA has \"recipe to translate\", also translate it, line by line.",
+    "confirm": "Say that the chosen recipe is shown below and wish the person a good meal. If DATA has no chosen recipe, nothing was picked: ask in one short question which of the options in DATA they want.",
     "other": "Answer in one sentence and bring the chat back to food, such as asking what they would like to eat.",
 }
 
@@ -112,6 +111,25 @@ def reply(kind: str, history: list[dict], message: str, data: dict, language: st
                           language=language, language_name=name, fields=wanted)
     earlier = [{"role": m["role"], "content": m["content"]} for m in history]
     return [{"role": "system", "content": system}, *earlier, {"role": "user", "content": message}]
+
+
+TRANSLATE = """You translate one recipe from English into {language_name} ({language}), for a person who will cook it.
+
+- Translate every line, with its number. Keep the amounts and the meaning of each line. Do not skip, join, or add a line.
+- Use one name for one food in every line.
+- Translate the dish name in the title. Keep a proper name as it is.
+
+Answer only with a JSON object: {{"title": "...", "ingredients": {{"1": "...", ...}}, "steps": {{"1": "...", ...}}, "notes": {{...}}}}, with one line for every number in the recipe."""
+
+
+def translate(recipe: dict, language: str) -> list[dict]:
+    """Spec 015: the translation has its own call, so it runs at the same time as the picture."""
+    from translate import numbered
+
+    return [
+        {"role": "system", "content": TRANSLATE.format(language=language, language_name=language_name(language))},
+        {"role": "user", "content": json.dumps({"title": recipe["title"], **numbered(recipe)}, ensure_ascii=False, indent=1)},
+    ]
 
 
 MISSING_LINES = """You translate recipe lines into {language_name} ({language}). Another model translated this recipe, but it missed some lines. Translate only the missing lines.
