@@ -58,4 +58,11 @@ The decision above says that most of the speed comes from spec 009, because the 
 
 ## After I build it
 
-Leave this blank until I have measured the exam conversation in Langfuse. Then I write the real time of each kind of message, before and after this step.
+Built on 2026-12-04.
+
+- Every model call now follows one rule when it fails: try again, then use the other model, then a safe default. One message has a time limit. The translation and the picture run at the same time, and the screen shows each step while the message runs, in the chat language.
+- I ran the exam conversation before and after this step. Most messages got faster.
+- The first time limit was too short: on the pick, reading the message took so long that the picture had no time left, and the recipe came without it. I made the limit longer, and the picture came back.
+- The slowest step is still "read the message", because the model reasons first.
+- After the agent started to choose on every search (spec 009, Changes), the first message became slower, but the recipes fit the request better. After "¿algo más rápido?", the fastest recipe is now the first card.
+- New tests check that a broken answer is tried again, that each call uses its safe default when every try fails, that no model is called when no time is left, that the translation and the picture run side by side, and that the screen shows the steps and the errors.

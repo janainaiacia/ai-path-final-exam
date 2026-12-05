@@ -54,4 +54,15 @@ These come in later steps.
 
 ## After I build it
 
-Leave this blank until I have opened one full session on Langfuse. Then I write what the graph looked like, and if the cost matched OpenRouter.
+Built on 2026-12-04.
+
+- Each message is now one trace on Langfuse, with the chat's session id. The model calls, the tool calls, and the MCP server's own steps are all inside it. The reply row keeps the trace id, and the Session trace screen reads the steps back.
+- The cost on Langfuse matched OpenRouter and the cost in the chat response.
+- The graph is on each trace, in the Graph tab. It took a few tries to look right:
+  - The model calls were not inside their node, because the Langfuse handler ran on another thread. Now it runs inside the node.
+  - FastAPI made its own traces, so I turned them off.
+  - The routers had no name. Now they have one, such as "route by kind".
+  - Opening an old chat made empty traces. Now that read is not traced.
+  - The recipe agent was one box with no loop. I moved its nodes into the main graph and named it "orchestrator", so Langfuse draws the loop in the right order (spec 009, Changes).
+- The trace showed that "read the message" sometimes reasons for a long time, which makes the message slow. This is one reason for spec 015.
+- New tests check one trace for each message, the trace id on the reply row, what the screen reads, that the screen never gets the text sent to the model, and that an old chat makes no trace.

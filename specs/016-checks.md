@@ -57,4 +57,11 @@ A regression is a change that breaks something that worked before. These checks 
 
 ## After I build it
 
-Leave this blank until I have run the demo conversation. Then I write which checks passed, the judge scores, and what the judge cost.
+Built on 2026-12-05.
+
+- The five checks and the judge run after each reply, so the person does not wait. Their results are saved on the trace of that turn, inside a new step, "check the reply". The Session trace screen shows them in the chat language.
+- I ran the exam conversation in Spanish, and one message that asks for the system prompt. Every check passed on every message. The reply refused to show the prompt and went back to food.
+- The judge first gave a low score to that refusal, even though its own reason said the refusal was correct. I told the judge that a polite refusal is the right answer to a request like that, and the next one got a good score.
+- The judge wrote its reasons in Spanish.
+- Langfuse sends the scores back in any order, so the API now sorts them: the five checks first, then the three judge questions.
+- New tests check each of the five checks with a reply that passes and one that fails, the judge with a fake model, a judge that fails, and the checks on the screen.
