@@ -1,6 +1,8 @@
 """Spec 004: does a recipe have an ingredient? Used by the avoid and must-have filters.
 
-The check looks in the ingredient names (NER) and the ingredient lines, in small letters.
+The check looks in the title, the ingredient names (NER), and the ingredient lines, in small letters.
+The title counts because some recipes do not list their main food: "Chicken For 6" lists only
+"6 boneless breasts".
 A word also counts inside a longer word: "nut" is found in "walnuts", "mushroom" in
 "cream of mushroom soup". The cost is that "egg" is also found in "eggplant". For an
 avoided food that is the safe side: the person can lose a recipe, but never gets the food.
@@ -28,8 +30,8 @@ def singular(term: str) -> str:
     return " ".join(words)
 
 
-def recipe_text(ner: Iterable[str], ingredients: Iterable[str]) -> str:
-    return " | ".join([*ner, *ingredients]).lower()
+def recipe_text(ner: Iterable[str], ingredients: Iterable[str], title: str = "") -> str:
+    return " | ".join([title, *ner, *ingredients]).lower()
 
 
 def forms(term: str) -> list[str]:

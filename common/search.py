@@ -80,7 +80,7 @@ def search(
 
     named = _title_lookup(conn, query, vector) if title_lookup else None
     if named:
-        named.avoided = found_in(avoid, recipe_text(named.ner, named.ingredients))
+        named.avoided = found_in(avoid, recipe_text(named.ner, named.ingredients, named.title))
         results.append(named)
 
     skip = [*leave_out_ids, *(r.id for r in results)]
@@ -138,7 +138,7 @@ def _by_meaning(conn, vector: str, count: int, must_have, avoid, skip: list[int]
 
 
 def _passes(row, must_have, avoid) -> bool:
-    text = recipe_text(row[5], row[2])
+    text = recipe_text(row[5], row[2], row[1])
     return not found_in(avoid, text) and len(found_in(must_have, text)) == len([m for m in must_have if m.strip()])
 
 

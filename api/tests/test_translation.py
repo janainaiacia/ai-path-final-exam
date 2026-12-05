@@ -34,8 +34,8 @@ def test_fill_puts_only_the_missing_lines_and_english_fills_the_rest():
     assert with_english(read_translation(spanish(steps={}), RECIPE), RECIPE)["steps"] == ["Season.", "Bake."]
 
 
-def run(language="es", replies=(), retries=(), translations=None, name=PRIMARY):
-    model = FakeModel({"kind": "confirm", "refers_to": [121648], "language": language}, replies=replies,
+def run(language="es", translated=(), retries=(), translations=None, name=PRIMARY):
+    model = FakeModel({"kind": "confirm", "refers_to": [121648], "language": language}, translations=translated,
                       retries=retries, name=name)
     translations = translations or MemoryTranslations()
     turn = {"session_id": "s", "message": "la segunda", "history": [], "shown": SHOWN, "latest_list": SHOWN,
@@ -45,19 +45,20 @@ def run(language="es", replies=(), retries=(), translations=None, name=PRIMARY):
 
 
 def test_a_complete_translation_is_shown_and_saved():
-    result, model, table = run(replies=[{"message": "Listo.", "quick_replies": [], "recipe": spanish()}])
+    result, model, table = run(translated=[spanish()])
     assert result["recipe"]["title"] == "Cacciatore de pollo sencillo"
     assert result["recipe"]["steps"] == ["Sazonar.", "Hornear."] and result["recipe"]["language"] == "es"
     assert result["translation"] == {"complete": True, "missing": [], "reused": False}
     assert table.rows[(121648, "es")]["notes"] == ["También con muslos."]
-    # The reply call got the recipe as numbered lines.
-    assert '"recipe to translate"' in model.calls[-1]["messages"][0]["content"]
+    # The translation call got the recipe as numbered lines (spec 015: its own call, not the reply).
+    assert model.translate_calls[0]["request"]["steps"] == {"1": "Season.", "2": "Bake."}
     assert model.retry_calls == []
+    # The reply names the translated recipe.
+    assert '"chosen recipe": "Cacciatore de pollo sencillo"' in model.calls[-1]["messages"][0]["content"]
 
 
 def test_a_missing_line_is_asked_from_the_other_model_with_the_whole_recipe():
-    replies = [{"message": "Listo.", "quick_replies": [], "recipe": spanish(steps={"1": "Sazonar."})}]
-    result, model, table = run(replies=replies, retries=[{"steps": {"2": "Hornear."}}])
+    result, model, table = run(translated=[spanish(steps={"1": "Sazonar."})], retries=[{"steps": {"2": "Hornear."}}])
     assert len(model.retry_calls) == 1
     retry = model.retry_calls[0]
     assert retry["model"] == FALLBACK
@@ -67,36 +68,35 @@ def test_a_missing_line_is_asked_from_the_other_model_with_the_whole_recipe():
     assert result["recipe"]["steps"] == ["Sazonar.", "Hornear."]
     assert result["translation"] == {"complete": True, "missing": ["steps 2"], "reused": False}
     assert (121648, "es") in table.rows
-    assert [s["name"] for s in result["steps"]][-2:] == ["write the reply", "translate the missing lines"]
+    names = [s["name"] for s in result["steps"]]
+    assert names.index("translate the recipe") < names.index("translate the missing lines") < names.index("write the reply")
 
 
 def test_when_the_fallback_translated_the_retry_asks_deepseek():
-    replies = [{"message": "Listo.", "quick_replies": [], "recipe": spanish(steps={"1": "Sazonar."})}]
-    _, model, _ = run(replies=replies, retries=[{"steps": {"2": "Hornear."}}], name=FALLBACK)
+    _, model, _ = run(translated=[spanish(steps={"1": "Sazonar."})], retries=[{"steps": {"2": "Hornear."}}], name=FALLBACK)
     assert model.retry_calls[0]["model"] == PRIMARY
 
 
 def test_a_line_still_missing_shows_the_english_line_and_nothing_is_saved():
-    replies = [{"message": "Listo.", "quick_replies": [], "recipe": spanish(steps={"1": "Sazonar."})}]
-    result, _, table = run(replies=replies, retries=[{}])
+    result, _, table = run(translated=[spanish(steps={"1": "Sazonar."})], retries=[{}])
     assert result["recipe"]["steps"] == ["Sazonar.", "Bake."]
     assert result["translation"]["complete"] is False
     assert table.rows == {}
 
 
-def test_a_saved_translation_is_reused_and_the_reply_call_does_not_translate():
+def test_a_saved_translation_is_reused_and_no_model_translates():
     table = MemoryTranslations()
     anyio.run(table.save, 121648, "es", {"title": "Guardado", "ingredients": ["a"], "steps": ["b", "c"], "notes": ["d"]}, "fake")
     result, model, _ = run(translations=table)
     assert result["recipe"]["title"] == "Guardado" and result["recipe"]["language"] == "es"
     assert result["translation"]["reused"] is True
-    assert '"recipe to translate"' not in model.calls[-1]["messages"][0]["content"].split("DATA:")[1]
+    assert model.translate_calls == []
 
 
 def test_an_english_session_translates_nothing():
     result, model, table = run(language="en")
     assert result["recipe"]["title"] == "Simple Chicken Cacciatore" and result["recipe"]["language"] == "en"
-    assert '"recipe"' not in model.calls[-1]["messages"][0]["content"].split("DATA:")[0].split("fields:")[1]
+    assert model.translate_calls == []
     assert table.rows == {} and "translation" not in result
 
 

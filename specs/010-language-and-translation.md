@@ -53,6 +53,12 @@ The exam asks the assistant to find the language of the first message by itself,
 - The table has a `language` column, such as `es`. This is the language of that translation. It is not the person's language. The person's language is on the session.
 - I save the translation for two reasons. A later pick does not pay for it again. And a refresh shows the same words, not a slightly different new translation.
 
+## Changes
+
+### 2026-12-04 — the translation has its own call
+
+Before this change, on a `confirm` turn the reply call wrote the short message and the whole recipe in the person's language, in one call. Spec 015 runs the translation and the picture at the same time, so now the translation is its own call, in its own node: "translate the recipe". The reply call writes only the short message. The rest did not change: the numbered lines, the check of each line, the other model for a missing line, and the saved row. The new call has no reasoning, like the estimate. In the exam conversation it took about 2 seconds. Before, the reply call with the recipe took about 12 seconds.
+
 ## Not in this step
 
 - No picture. That comes in a later step.

@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chat_api import create_app
-from fakes import FakeModel, FakeTools
+from fakes import FakeImages, FakeModel, FakeTools
 from store import make_title
 
 
@@ -16,7 +16,7 @@ def client_for(db_url):
             return await psycopg.AsyncConnection.connect(db_url, autocommit=True)
 
         tools = FakeTools()
-        return TestClient(create_app(connect, FakeModel(*labels, agent=agent), tools)), tools
+        return TestClient(create_app(connect, FakeModel(*labels, agent=agent), tools, FakeImages())), tools
 
     return make
 
@@ -50,7 +50,7 @@ def test_new_returns_cards_and_saves_what_was_shown(client_for):
     assert body["kind"] == "new"
     assert [c["title"] for c in body["cards"]] == ["Chicken Cacciatore", "Simple Chicken Cacciatore", "Carl'S Chicken Cacciatore"]
     assert body["recipe"] is None
-    assert [s["name"] for s in body["steps"]] == ["read the message", "search recipes", "estimate recipes", "write the reply"]
+    assert [s["name"] for s in body["steps"]] == ["load memory", "read the message", "search recipes", "recipe agent", "estimate recipes", "write the reply", "save memory"]
 
     messages = client.get(f"/sessions/{session}/messages").json()
     assert [m["role"] for m in messages] == ["user", "assistant"]
@@ -59,8 +59,9 @@ def test_new_returns_cards_and_saves_what_was_shown(client_for):
 
 
 def test_refine_leaves_out_what_was_shown_and_new_starts_again(client_for):
-    # Only 2 recipes are left for "give me more", so the recipe agent runs and keeps both.
-    client, tools = client_for(NEW, {"kind": "refine", "refers_to": [], "count": None}, NEW, agent=[{"keep": [7, 8]}])
+    # Only 2 recipes are left for "give me more", and the recipe agent keeps both.
+    client, tools = client_for(NEW, {"kind": "refine", "refers_to": [], "count": None}, NEW,
+                               agent=[{"keep": [4280, 121648, 384224]}, {"keep": [7, 8]}])
     session = client.post("/sessions").json()["id"]
     chat(client, session, "chicken cacciatore")
     body = chat(client, session, "give me more")
@@ -148,9 +149,9 @@ def test_steps_with_a_model_carry_the_model_and_the_cost(client_for):
 def test_get_session_returns_the_title_and_the_language(client_for):
     client, _ = client_for({"kind": "new", "refers_to": [], "count": None, "language": "es"})
     session = client.post("/sessions").json()["id"]
-    assert client.get(f"/sessions/{session}").json() == {"id": session, "title": None, "language": None}
+    assert client.get(f"/sessions/{session}").json() == {"id": session, "title": None, "language": None, "meal_rules": []}
     chat(client, session, "Quiero pollo cacciatore")
-    assert client.get(f"/sessions/{session}").json() == {"id": session, "title": "Quiero pollo cacciatore", "language": "es"}
+    assert client.get(f"/sessions/{session}").json() == {"id": session, "title": "Quiero pollo cacciatore", "language": "es", "meal_rules": []}
     assert client.get("/sessions/00000000-0000-0000-0000-000000000000").status_code == 404
 
 
@@ -164,7 +165,7 @@ def test_a_click_on_a_card_picks_that_recipe_without_reading_the_message(client_
     assert body["kind"] == "confirm"
     assert body["recipe"]["id"] == 121648
     # The first step is code, not a model call: no label was used for this message.
-    assert body["steps"][0] == {**body["steps"][0], "name": "pick from a card", "kind": "function", "model": None}
+    assert body["steps"][1] == {**body["steps"][1], "name": "pick from a card", "kind": "function", "model": None}
     messages = client.get(f"/sessions/{session}/messages").json()
     assert messages[-2]["content"] == "I'll take Simple Chicken Cacciatore" and messages[-2]["kind"] == "confirm"
 
@@ -175,7 +176,7 @@ def test_a_click_on_a_recipe_that_was_not_shown_is_read_as_a_normal_message(clie
     chat(client, session, "chicken cacciatore")
     body = client.post("/chat", json={"session_id": session, "message": "I'll take that", "recipe_id": 999}).json()
     assert body["kind"] == "other"
-    assert body["steps"][0]["name"] == "read the message"
+    assert body["steps"][1]["name"] == "read the message"
 
 
 def test_an_old_chat_shows_its_pick_and_its_compare_again(client_for):

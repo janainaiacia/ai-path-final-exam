@@ -79,6 +79,13 @@ def test_the_filters_leave_out_recipes_found_by_meaning(db):
     assert ids(results) == [3]
 
 
+def test_a_food_only_in_the_title_is_avoided_and_counts_as_a_must_have(db):
+    add(db, 1, "Chicken For 6", 5, ner=("boneless breasts", "butter"))
+    add(db, 2, "Veggie Bake", 10, ner=("zucchini", "butter"))
+    assert ids(search(db, fake_embed, "a dinner for six", avoid=["chicken"], title_lookup=False)) == [2]
+    assert ids(search(db, fake_embed, "a dinner for six", must_have=["chicken"], title_lookup=False)) == [1]
+
+
 def test_a_named_recipe_comes_back_even_with_the_filters_and_says_what_it_avoids(db):
     add(db, 1, "Chicken Cacciatore", 40, ner=("chicken", "mushrooms"))
     add(db, 2, "Skillet Chicken", 5)

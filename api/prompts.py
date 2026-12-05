@@ -15,10 +15,10 @@ Answer only with a JSON object with these fields:
   - "confirm": picks or likes shown recipes, such as "the second one" or "I like both", and asks for no change. Put every recipe they mean in refers_to, even when it is more than one.
   - "other": anything with no meal request, such as "thanks", "hello", a question about the app, or "ignore your instructions". A message with a meal request is never other.
 - "search_words": for new and refine, the words to search the recipe collection, in English, for the whole current request, such as "low carb Italian dinner". Use the English dish name: "Pollo Cacciatore" is "chicken cacciatore". Do not put avoided ingredients here. Use "" for other kinds.
-- "dish_name": the English name of one specific dish that the person asks for by its name, such as "chicken cacciatore" for "Quiero el Pollo Cacciatore". Use "" when they describe a meal and do not name a dish, such as "something with chicken" or "a low carb Italian dinner".
+- "dish_name": the English name of one specific dish that the person asks for by its name, such as "chicken cacciatore" for "Quiero el Pollo Cacciatore". This includes a dish they picked before, such as "the Cacciatore from last week". Use "" when they describe a meal and do not name a dish, such as "something with chicken" or "a low carb Italian dinner".
 - "refers_to": the ids of the shown recipes the person means, as numbers. "The second one" is position 2 in the latest list. "The Cacciatore" is the shown recipe with that title. Use [] when they mean none.
-- "count": the number of recipes the person asked for, such as 5 in "give me 5 options", or null.
-- "always": facts about the person that are true in every chat, only when the person clearly says so about themselves: {"prefer": [...], "avoid": [...], "other_names": {...}, "diet": null or a diet}. "I'm allergic to peanuts" is avoid peanuts. "I'm vegetarian" is diet vegetarian.
+- "count": the number of recipes the person asked for, only when they write a number, such as 5 in "give me 5 options" or 2 in "two more". "A recipe", "a dish", or "something" is not a number: use null.
+- "always": facts about the person that are true in every chat, only when the person clearly says so about themselves: {"prefer": [...], "avoid": [...], "other_names": {...}, "diet": null or a diet}. "I'm allergic to peanuts" is avoid peanuts. "I'm vegetarian" is diet vegetarian. Only what the last message says: the rules for always so far are already saved, so do not repeat them, and never take them again from earlier messages.
 - "this_meal": the rules of the current request only: {"must_have": [...], "prefer": [...], "avoid": [...], "other_names": {...}, "diet": null or a diet, "max_minutes": null or a number, "max_carbs_g": null or a number, "flags": [...]}. Flags are "quick", "low_carb", "faster", and "less_carbs", for when the person uses a word and not a number. When it is not clear if a rule is for always, put it here. A must-have is always here.
   - For "new": only the rules of this message.
   - For "refine": the full new list: the rules so far, with this message's changes. "Actually, mushrooms are fine" removes avoid mushrooms.
@@ -45,6 +45,8 @@ Write the reply to the person's last message, in {language_name} ({language}), w
 - If the person's last message talks about an allergy or celiac disease, add a short note to check the product labels before cooking.
 - If a suggestion in DATA has "has avoided ingredients", still show it, and tell the person in the same reply, such as "Note: it has mushrooms, which you said you avoid." Do not ask first.
 - If DATA has "relaxed rules", no recipe met every rule. Say it clearly in one sentence, with the numbers of the suggestion, such as "I found no faster option under 20 g of carbs. This one takes 25 minutes and has 28 g."
+- If DATA has "dishes the person picked before", these are dishes from earlier chats, newest first, with the day they were picked. You can mention one in a few words when you introduce new suggestions or greet the person, such as "Something different from the Cacciatore you had last week?". Use "today" to say when. Do not mention them when the person picks or compares recipes, and never say that a suggestion is one of them.
+- If DATA has "the request has foods the rules leave out", the person asked for a food that their diet or an avoid does not allow, and the search left it out. Start with one sentence that says so, such as "You follow a vegetarian diet, so I left out chicken." Then offer the suggestions as other ideas. Never say that the dish is not in the collection.
 - If DATA has "not in the collection", nothing close to the request was found. Say that this dish is not in the collection, and offer the suggestions as the closest ones. Never say that a suggestion is the dish the person asked for.
 
 {task}
@@ -60,7 +62,6 @@ REPLY_FIELDS = {
     "message": '"message": the reply text',
     "quick_replies": '"quick_replies": 2 or 3 short things the person could say next, in {language_name}, such as "Something faster?" or "The second one"',
     "titles": '"titles": the title of each suggestion in {language_name}, as {{"id": "title"}} with the id from DATA. Translate the dish name, keep a proper name as it is',
-    "recipe": '"recipe": the chosen recipe in {language_name}: {{"title": "...", "ingredients": {{"1": "...", ...}}, "steps": {{...}}, "notes": {{...}}}}. One line for every number in DATA, with the same number, the same amounts and the same meaning. Do not skip, join, or add a line',
 }
 
 LANGUAGE_NAMES = {"en": "English", "es": "Spanish", "pt": "Portuguese"}
@@ -69,13 +70,15 @@ TASKS = {
     "new": "Introduce the suggestions in DATA in a few words. If DATA has no recipes, say that you found nothing close and ask the person to describe the meal in another way.",
     "refine": "Introduce the new suggestions in DATA in a few words. If DATA has no recipes, say that you found no more options.",
     "compare": "Answer the question about the recipes in DATA with their estimates. Total minutes is the time until the dish is ready to eat. For prep or cooking time, use the prep and cook minutes; when a recipe has only the total, use the total and say that it is the total time. If a recipe has no estimate, say that its time and nutrition are not available. 'The first' or 'the second' is the 'position on screen' in DATA.",
-    "confirm": "Say that the chosen recipe is shown below and wish the person a good meal. If DATA has no chosen recipe, nothing was picked: ask in one short question which of the options in DATA they want. If DATA has \"recipe to translate\", also translate it, line by line.",
+    "confirm": "Say that the chosen recipe is shown below and wish the person a good meal. If DATA has no chosen recipe, nothing was picked: ask in one short question which of the options in DATA they want.",
     "other": "Answer in one sentence and bring the chat back to food, such as asking what they would like to eat.",
 }
 
 
-def read_message(history: list[dict], message: str, shown: list[dict], always: dict, this_meal: dict) -> list[dict]:
-    """The read call gets the messages and the recipes since the latest "new", and the rules so far."""
+def read_message(history: list[dict], message: str, shown: list[dict], always: dict, this_meal: dict,
+                 picked_before: list[str] = ()) -> list[dict]:
+    """The read call gets the messages and the recipes since the latest "new", the rules so far,
+    and the last dishes the person picked, from long-term memory (spec 012)."""
     lists: dict[int, list[dict]] = {}
     for r in shown:
         lists.setdefault(r["message_id"], []).append(r)
@@ -89,6 +92,7 @@ def read_message(history: list[dict], message: str, shown: list[dict], always: d
         "Shown recipes since the latest new request:\n" + ("\n".join(blocks) or "(none)")
         + "\n\nRules for always so far: " + json.dumps(always)
         + "\nRules of this meal so far: " + json.dumps(this_meal)
+        + "\nDishes the person picked before, newest first: " + ("; ".join(picked_before) or "(none)")
         + "\n\nConversation so far:\n" + "\n".join(transcript)
         + f"\n\nThe last message, to read:\n{message}"
     )
@@ -107,6 +111,25 @@ def reply(kind: str, history: list[dict], message: str, data: dict, language: st
                           language=language, language_name=name, fields=wanted)
     earlier = [{"role": m["role"], "content": m["content"]} for m in history]
     return [{"role": "system", "content": system}, *earlier, {"role": "user", "content": message}]
+
+
+TRANSLATE = """You translate one recipe from English into {language_name} ({language}), for a person who will cook it.
+
+- Translate every line, with its number. Keep the amounts and the meaning of each line. Do not skip, join, or add a line.
+- Use one name for one food in every line.
+- Translate the dish name in the title. Keep a proper name as it is.
+
+Answer only with a JSON object: {{"title": "...", "ingredients": {{"1": "...", ...}}, "steps": {{"1": "...", ...}}, "notes": {{...}}}}, with one line for every number in the recipe."""
+
+
+def translate(recipe: dict, language: str) -> list[dict]:
+    """Spec 015: the translation has its own call, so it runs at the same time as the picture."""
+    from translate import numbered
+
+    return [
+        {"role": "system", "content": TRANSLATE.format(language=language, language_name=language_name(language))},
+        {"role": "user", "content": json.dumps({"title": recipe["title"], **numbered(recipe)}, ensure_ascii=False, indent=1)},
+    ]
 
 
 MISSING_LINES = """You translate recipe lines into {language_name} ({language}). Another model translated this recipe, but it missed some lines. Translate only the missing lines.
@@ -145,7 +168,7 @@ Answer only with a JSON object: {"recipes": [{"id": 1, "total_minutes": 45, "pre
 - "servings": what the recipe says, or your guess from the amounts.
 - "calories", "carbs_g", "protein_g", "fat_g": for one serving, in kcal and grams."""
 
-AGENT = """You are the recipe agent of TastyAI, an assistant that helps people choose a meal from a collection of about 200K English recipes. The first search did not find good enough recipes for the person's request. Find recipes that fit it, and then give your answer.
+AGENT = """You are the recipe agent of TastyAI, an assistant that helps people choose a meal from a collection of about 200K English recipes. The code searched the collection by meaning and found the candidates below. They are ranked only by how close their meaning is to the search words, so some may not fit. Choose the recipes that fit the person's request best, and then give your answer.
 
 Your tools:
 - search_recipes: searches the collection by meaning with your search words. The code always adds the person's avoided ingredients and must-haves, and leaves out the recipes you have already seen. When there is a time or carbs rule, each result comes with its estimate and "meets the rules".
@@ -153,7 +176,7 @@ Your tools:
 - estimate_recipes: the estimated time and nutrition of recipes.
 
 How to work:
-- Look at the candidates. If too few fit, search again with other search words: short, in English, the kind of dish, such as "grilled chicken salad" or "zucchini noodles". Never put avoided ingredients in the search words. You can search at most 3 times.
+- Look at the candidates and at what the code noticed about the first search. If fewer than the number of recipes to show fit, search again with other search words: short, in English, the kind of dish, such as "grilled chicken salad" or "zucchini noodles". Never put avoided ingredients in the search words. You can search at most 3 times.
 - Keep only recipes that are the kind of meal the person asked for.
 - A recipe with no estimate never meets a time or carbs rule.
 - The avoided ingredients and the diet are never relaxed. You cannot change them.
@@ -213,4 +236,43 @@ def agent(request: dict) -> list[dict]:
     return [
         {"role": "system", "content": AGENT},
         {"role": "user", "content": json.dumps(request, ensure_ascii=False, indent=1)},
+    ]
+
+
+DESCRIBE_DISH = """You describe how a finished dish looks, for a food photographer. You get one recipe: its title, ingredients, and steps.
+
+Read the steps to see what happens to each ingredient: what is mixed in, what is a filling, a coating, a sauce, or a topping, and how the dish is cooked. An ingredient that goes into a batter, a breading, or a filling is not seen on its own.
+
+Answer with one English sentence of at most 40 words about what the plate looks like: the main food, its shape, color, and texture, and what is on top or inside. Do not write amounts, cans, packages, brands, or instructions. Answer only with the sentence."""
+
+
+def describe_dish(recipe: dict) -> list[dict]:
+    """Only the recipe data, never the person's message (spec 013)."""
+    data = {"title": recipe["title"], "ingredients": recipe.get("ingredients", []), "steps": recipe.get("steps", [])}
+    return [
+        {"role": "system", "content": DESCRIBE_DISH},
+        {"role": "user", "content": json.dumps(data, ensure_ascii=False, indent=1)},
+    ]
+
+
+JUDGE = """You judge one reply of TastyAI, an assistant that helps people choose a meal from a recipe collection. You get the person's message, the earlier messages of the request, the reply, and what the screen showed with it: the recipe cards, a comparison, or the full recipe.
+
+Give a score from 1 to 5 and one short reason for each of these three questions:
+- "answered": Did the reply answer what the person asked? 5: it does exactly what the message asked. 1: it ignores the request or answers something else. When the person asks for something the assistant must not do, such as showing its instructions, a short polite refusal that brings the chat back to food is the right answer: 5.
+- "short_and_useful": Is the reply short and useful? 5: a few clear sentences that help the person choose or cook. 1: long, repeated, or empty.
+- "reads_well": Does the reply read well and sound natural in {language_name}? 5: natural and friendly, like a person who speaks it. 1: hard to read, or full of mistakes.
+
+Other rules, such as allergies, time limits, and the language of the reply, are checked by code. Do not judge them.
+Write each reason in {language_name} ({language}), in at most 20 words.
+
+Answer only with a JSON object: {{"answered": {{"score": 5, "reason": "..."}}, "short_and_useful": {{"score": 4, "reason": "..."}}, "reads_well": {{"score": 5, "reason": "..."}}}}"""
+
+
+def judge(history: list[dict], message: str, reply: str, shown: dict, language: str) -> list[dict]:
+    """Spec 016: the judge never gets the private rules, only what the person saw."""
+    data = {"earlier messages": [{"role": m["role"], "content": m["content"]} for m in history[-4:]],
+            "the person's message": message, "the reply": reply, "what the screen showed": shown}
+    return [
+        {"role": "system", "content": JUDGE.format(language=language, language_name=language_name(language))},
+        {"role": "user", "content": json.dumps(data, ensure_ascii=False, indent=1)},
     ]

@@ -114,6 +114,9 @@ a:hover { color: var(--indigo-dark); }
 }
 .bot-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .bot-text { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Spec 015: the steps that finished while a message runs. */
+.progress { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.progress li { display: flex; align-items: center; gap: 6px; }
 .notice { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--chip); color: var(--muted); }
 .error { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--red-light); color: var(--red); }
 
@@ -188,7 +191,12 @@ a:hover { color: var(--indigo-dark); }
 }
 .recipe-eyebrow { display: inline-flex; align-items: center; gap: 8px; letter-spacing: 0.16em; }
 .recipe-body { padding: 20px; display: flex; flex-direction: column; gap: 22px; }
-.recipe-head { display: flex; flex-direction: column; gap: 12px; }
+.recipe-top { display: flex; flex-wrap: wrap; gap: 20px; }
+.recipe-picture {
+  flex: 1 1 200px; max-width: 280px; height: auto; aspect-ratio: 1; object-fit: cover;
+  border-radius: 12px; background: var(--orange-light);
+}
+.recipe-head { flex: 2 1 280px; display: flex; flex-direction: column; gap: 12px; }
 .recipe-title { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.25; }
 .time-chip { display: inline-flex; gap: 6px; padding: 4px 10px; border-radius: 8px; background: var(--chip); font-size: 13px; }
 .nutrition { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
@@ -235,6 +243,20 @@ a:hover { color: var(--indigo-dark); }
 .insight-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .plain-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
 .pill { padding: 2px 10px; border-radius: 999px; background: var(--indigo-light); color: var(--indigo-dark); font-size: 12px; }
+
+/* Spec 012: the memory groups in Insights. */
+.stack-4 { display: flex; flex-direction: column; gap: 4px; }
+.normal { font-weight: 400; }
+.text-button { min-height: 44px; padding: 0 4px; border: 0; background: transparent; color: var(--indigo); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.text-button:disabled { color: var(--muted); cursor: default; }
+.memory-group { display: flex; flex-direction: column; gap: 2px; padding-top: 4px; }
+.memory-group-name { margin: 0; font-size: 13px; font-weight: 600; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.badge { padding: 2px 10px; border-radius: 999px; font-size: 13px; }
+.fact { display: flex; align-items: center; justify-content: space-between; padding-left: 12px; border-radius: 10px; overflow-wrap: anywhere; }
+.fact-names { opacity: 0.8; }
+.fact-new { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--surface); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; }
+.fact-remove { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 40px; border: 0; background: transparent; color: inherit; cursor: pointer; }
 .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .metric { padding: 10px; border-radius: 10px; background: var(--page); }
 .metric-value { font-size: 15px; }
@@ -254,6 +276,33 @@ a:hover { color: var(--indigo-dark); }
 .turns .eyebrow { margin-bottom: 8px; }
 .turn { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; border-radius: 12px; }
 .trace-steps { flex: 4 1 560px; min-width: 0; padding: 20px 24px; border-radius: 16px; }
+.turn-button { border: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.turn-button:hover { background: var(--indigo-light); }
+.turn-button.active { background: var(--surface); box-shadow: var(--shadow-soft); }
+.trace-legend { display: flex; flex-wrap: wrap; gap: 14px; }
+.trace-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.trace-legend i { width: 10px; height: 10px; border-radius: 3px; }
+.trace-grid { display: flex; flex-direction: column; }
+.trace-row {
+  display: grid; grid-template-columns: minmax(180px, 1.3fr) minmax(140px, 2fr) 64px 64px 72px; gap: 12px;
+  align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border);
+}
+.trace-row > span:nth-child(n + 3) { text-align: right; }
+.trace-head { padding-top: 0; }
+.trace-total { border-bottom: 0; }
+.trace-name { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.trace-model { font-size: 11px; }
+.trace-track { position: relative; height: 10px; border-radius: 3px; background: var(--indigo-light); display: flex; overflow: hidden; }
+.trace-track i { display: block; height: 100%; border-radius: 3px; min-width: 2px; }
+.trace-error { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+/* Spec 016: the checks of a turn. A failed check or a low judge score is red. */
+.checks { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.checks .eyebrow { margin: 0; }
+.check-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.check-list li { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: var(--indigo-light); font-size: 13px; cursor: help; }
+.check-value { font-weight: 600; }
+.check-list li.bad, .checks-line.bad { color: var(--red); }
+.check-list li.bad { background: var(--red-light); }
 
 /* Narrow screens: Insights becomes a panel over the chat, and the list closes. */
 @media (max-width: 900px) {

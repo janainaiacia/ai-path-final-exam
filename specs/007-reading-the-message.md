@@ -19,6 +19,7 @@ The exam asks the assistant to understand the person's constraints and preferenc
   - `always` holds facts about the person that are true in every chat: `prefer`, `avoid`, and `diet`. A later step saves them as long-term memory.
   - `this_meal` holds the rules of this request only: `must_have`, `prefer`, `avoid`, `diet`, and time or nutrition rules. A time or nutrition rule is a number, `max_minutes` or `max_carbs_g`, or a word flag: `quick`, `low_carb`, `faster`, or `less_carbs`.
   - `search_words` are the words for the first search, in English.
+  - `count` is a number only when the person writes one, such as "5 options" or "two more". "A recipe" or "a dish" is not a number, so `count` stays empty and the person gets the default 3 recipes (spec 004).
   - `dish_name` is the English name of one dish that the person asks for by its name, such as "chicken cacciatore" for "Quiero el Pollo Cacciatore". It is empty when the person describes a meal, such as "something with chicken". The search looks up a title only when `dish_name` is filled, and then it searches with the dish name (spec 004). Otherwise, general search words such as "chicken" could name a recipe whose title is only "Chicken", and a named recipe skips the avoid filter.
 
 ### The kind of message

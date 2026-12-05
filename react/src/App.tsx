@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, type Card, type Message, type SessionInfo, type SessionItem } from "./api";
+import { api, ApiError, type Card, type Fact, type LongTermMemory, type Message, type SessionInfo, type SessionItem, type StepEvent } from "./api";
 import { Conversation, type ChatItem } from "./components/Conversation";
 import { Check, Globe, Plus } from "./components/icons";
-import { Insights, type LastReply } from "./components/Insights";
+import { Insights, type ChatContext, type LastReply } from "./components/Insights";
 import { Sidebar } from "./components/Sidebar";
 import { TraceScreen } from "./components/TraceScreen";
 import { LANGUAGE_NAMES, words } from "./words";
@@ -32,15 +32,43 @@ export default function App() {
   const [items, setItems] = useState<ChatItem[]>([]);
   const [quickReplies, setQuickReplies] = useState<string[]>([]);
   const [lastReply, setLastReply] = useState<LastReply | null>(null);
-  const [sending, setSending] = useState(false);
+  // Spec 012: long-term memory is the same in every chat. "learned" are the facts from the last message.
+  const [memory, setMemory] = useState<LongTermMemory | null>(null);
+  const [learned, setLearned] = useState<number[]>([]);
+  // The chats with a message on its way, by id. "new" is a chat whose id is not known yet.
+  // Each chat has its own: a reply that is still running in one chat does not block another one.
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  // Spec 015: the steps that finished for each message on its way, by the same key as pending.
+  const [progress, setProgress] = useState<Record<string, StepEvent[]>>({});
   const [error, setError] = useState<string | null>(null);
   // A short note that is not an error, such as "that chat no longer exists".
   const [notice, setNotice] = useState<string | null>(null);
   // A chat this screen just created has nothing to load: its first message is on its way.
   const created = useRef<string | null>(null);
+  // The chat on screen now. A reply checks it when it arrives, after the person may have switched chats.
+  // It changes only with the address, never on a redraw, so a reply on its way cannot see a stale value.
+  const current = useRef<string | null>(route.id);
+
+  const markPending = (key: string, on: boolean) => {
+    setPending((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+    setProgress((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
 
   useEffect(() => {
-    const onHash = () => setRoute(parseRoute(window.location.hash));
+    const onHash = () => {
+      const next = parseRoute(window.location.hash);
+      current.current = next.id;
+      setRoute(next);
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -51,6 +79,14 @@ export default function App() {
 
   useEffect(refreshSessions, [refreshSessions]);
 
+  const refreshMemory = useCallback(() => {
+    api.memory()
+      .then((m) => setMemory({ facts: m?.facts ?? [], picks: m?.picks ?? [], rules: m?.rules ?? [] }))
+      .catch(() => setMemory(null));
+  }, []);
+
+  useEffect(refreshMemory, [refreshMemory]);
+
   // Open the chat of the route: its language, its messages, and its cards.
   useEffect(() => {
     const id = route.id;
@@ -58,6 +94,7 @@ export default function App() {
     created.current = null;
     setQuickReplies([]);
     setLastReply(null);
+    setLearned([]);
     setError(null);
     if (!id) {
       setInfo(null);
@@ -102,58 +139,111 @@ export default function App() {
     send(words(info?.language).pick.replace("{title}", card.title), card.id);
   }
 
+  /** Move the screen to a chat this screen just created, but only if the person is still on the chat it came from. */
+  function follow(from: string | null, to: string) {
+    if (current.current !== from) return;
+    created.current = to;
+    current.current = to;
+    window.location.hash = `#/s/${to}`;
+  }
+
   async function send(text: string, recipeId?: number) {
     setError(null);
     setNotice(null);
     setQuickReplies([]);
     const key = `${Date.now()}`;
     setItems((prev) => [...prev, { key: `u${key}`, role: "user", content: text }]);
-    setSending(true);
+    let id = route.id;
+    let pendingKey = id ?? "new";
+    markPending(pendingKey, true);
+    const switchTo = (next: string) => {
+      markPending(pendingKey, false);
+      pendingKey = next;
+      markPending(next, true);
+    };
+    // Each step goes to the chat the message belongs to, also after the person switched chats.
+    const onStep = (step: StepEvent) =>
+      setProgress((prev) => ({ ...prev, [pendingKey]: [...(prev[pendingKey] ?? []), step] }));
     try {
-      let id = route.id;
       if (!id) {
-        id = (await api.newSession()).id;
-        created.current = id;
-        window.location.hash = `#/s/${id}`;
+        const fresh = (await api.newSession()).id;
+        switchTo(fresh);
+        follow(null, fresh);
+        id = fresh;
       }
       let reply;
       try {
-        reply = await api.chat(id, text, recipeId);
+        reply = await api.chat(id, text, recipeId, onStep);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 404)) throw e;
         // The chat no longer exists, so this message starts a new one. A picked card belonged to
         // the old chat, so the new chat gets only the text.
-        id = (await api.newSession()).id;
-        created.current = id;
-        window.location.hash = `#/s/${id}`;
-        setInfo(null);
-        setMessages([]);
-        setItems([{ key: `u${key}`, role: "user", content: text }]);
-        setNotice("That chat no longer exists, so your message started a new chat.");
-        reply = await api.chat(id, text);
+        const fresh = (await api.newSession()).id;
+        const here = current.current === id;
+        switchTo(fresh);
+        follow(id, fresh);
+        id = fresh;
+        if (here) {
+          setInfo(null);
+          setMessages([]);
+          setItems([{ key: `u${key}`, role: "user", content: text }]);
+          setNotice("That chat no longer exists, so your message started a new chat.");
+        }
+        reply = await api.chat(id, text, undefined, onStep);
       }
+      refreshSessions();
+      // Long-term memory is the same in every chat, so it changes even when the person switched chats.
+      refreshMemory();
+      // The reply is saved to its own chat. If the person switched chats meanwhile, the screen
+      // does not show it in the other chat. It shows up when they open its chat again.
+      if (current.current !== id) return;
       setItems((prev) => [...prev, {
         key: `a${key}`, role: "assistant", content: reply.reply, kind: reply.kind,
         cards: reply.cards ?? undefined, compared: reply.compared ?? undefined, recipe: reply.recipe,
       }]);
-      setInfo((prev) => ({ id: id as string, title: prev?.title ?? text, language: reply.language }));
+      setInfo((prev) => ({ id: id as string, title: prev?.title ?? text, language: reply.language, meal_rules: reply.meal_rules ?? [] }));
+      setLearned(reply.learned ?? []);
       setQuickReplies(reply.quick_replies);
       setLastReply({ kind: reply.kind, language: reply.language, steps: reply.steps });
-      api.messages(id).then(setMessages).catch(() => undefined);
-      refreshSessions();
+      const chatId = id;
+      api.messages(chatId).then((found) => current.current === chatId && setMessages(found)).catch(() => undefined);
     } catch (e) {
-      setError(`The message was not sent: ${(e as Error).message}`);
+      if (current.current === id || (id === null && current.current === null)) {
+        setError(`The message was not sent: ${(e as Error).message}`);
+      }
     } finally {
-      setSending(false);
+      markPending(pendingKey, false);
     }
   }
 
-  // Every recipe returned in this chat, once each, for Insights.
-  const recipes = useMemo(() => {
-    const seen = new Map<number, Card>();
-    items.forEach((item) => item.cards?.forEach((c) => seen.has(c.id) || seen.set(c.id, c)));
-    return [...seen.values()];
-  }, [items]);
+  const sending = pending.has(route.id ?? "new");
+
+  /** The remove button on a badge deletes that one fact. */
+  function removeFact(fact: Fact) {
+    api.removeFact(fact.id)
+      .then(refreshMemory)
+      .catch((e: Error) => setError(`${fact.value} was not removed: ${e.message}`));
+  }
+
+  /** "Clear preferences" deletes every avoid, diet, and prefer. The picked dishes and the chats stay. */
+  function clearPreferences() {
+    if (!window.confirm("Clear every avoid, diet, and prefer? Your picked dishes and your chats stay.")) return;
+    api.clearPreferences()
+      .then(() => { setLearned([]); refreshMemory(); })
+      .catch((e: Error) => setError(`The preferences were not cleared: ${e.message}`));
+  }
+
+  // Context: what belongs to the open chat only (spec 012).
+  const context = useMemo<ChatContext>(() => {
+    // The latest list of cards on screen. "The second one" is position 2 here.
+    const onScreen: Card[] = [...items].reverse().find((item) => item.cards && item.cards.length > 0)?.cards ?? [];
+    // The messages since the latest "new" request: the ones the model reads (spec 007).
+    let start = 0;
+    items.forEach((item, i) => {
+      if (item.kind === "new") start = item.role === "assistant" ? Math.max(0, i - 1) : i;
+    });
+    return { mealRules: info?.meal_rules ?? [], onScreen, recentMessages: items.length - start };
+  }, [items, info]);
 
   const language = info?.language ?? null;
 
@@ -161,7 +251,7 @@ export default function App() {
     <div className="app">
       <Sidebar sessions={sessions} currentId={route.id} onTrace={route.screen === "trace"} />
       {route.screen === "trace" ? (
-        <TraceScreen sessionId={route.id} messages={messages} />
+        <TraceScreen sessionId={route.id} messages={messages} language={info?.language} />
       ) : (
         <>
           <main className="chat-main">
@@ -180,9 +270,10 @@ export default function App() {
               </div>
             </header>
             <Conversation items={items} language={language} quickReplies={quickReplies}
-              sending={sending} error={error} notice={notice} onSend={send} onPick={pick} />
+              sending={sending} progress={progress[route.id ?? "new"]} error={error} notice={notice} onSend={send} onPick={pick} />
           </main>
-          <Insights sessionId={route.id} language={language} recipes={recipes} lastReply={lastReply} />
+          <Insights sessionId={route.id} context={context} memory={memory} learned={learned}
+            onRemove={removeFact} onClear={clearPreferences} lastReply={lastReply} />
         </>
       )}
     </div>
