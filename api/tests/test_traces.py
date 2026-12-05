@@ -104,6 +104,9 @@ class FakeTracing:
         self._observations = list(observations)
         self._fail = fail
         self.reads: list[dict] = []
+        # Spec 016: the check steps that ran, and the scores saved on each trace.
+        self.checks: list[tuple[str, str | None, str]] = []
+        self.saved: dict[str, list[dict]] = {}
 
     @contextmanager
     def turn(self, session_id, message):
@@ -118,6 +121,17 @@ class FakeTracing:
         if self._fail:
             raise RuntimeError("Langfuse is down")
         return [o for o in self._observations if trace_id is None or o["trace_id"] == trace_id]
+
+    @contextmanager
+    def checking(self, trace_id, span_id, session_id):
+        self.checks.append((trace_id, span_id, session_id))
+        yield
+
+    def save_scores(self, trace_id, scores):
+        self.saved.setdefault(trace_id, []).extend(scores)
+
+    async def scores(self, trace_id):
+        return [{"name": s["name"], "value": s["value"], "comment": s["comment"]} for s in self.saved.get(trace_id, [])]
 
     def close(self):
         self.closed = True
@@ -170,8 +184,14 @@ def test_the_screen_reads_one_turn_from_langfuse_by_its_trace_id(client_for):
     assert tracing.reads[-1] == {"trace_id": TRACE, "session_id": None}
 
     summary = client.get(f"/sessions/{session}/trace").json()
+    scores = summary["turns"][0].pop("scores")
     assert summary["turns"] == [{"trace_id": TRACE, "latency_ms": 4000, "tokens": 3000, "cost": pytest.approx(0.0007)}]
     assert tracing.reads[-1] == {"trace_id": None, "session_id": session}
+    # Spec 016: the five checks and the three judge scores of the turn, saved after the reply.
+    assert [s["name"] for s in scores] == ["check: language", "check: recipe ids", "check: rules", "check: shape",
+                                           "check: private rules", "judge: answered", "judge: short and useful",
+                                           "judge: reads well"]
+    assert tracing.checks == [(TRACE, None, session)]
 
 
 def test_a_trace_of_another_chat_or_a_strange_id_is_not_read(client_for):
@@ -214,3 +234,18 @@ def test_steps_outside_a_turn_are_not_sampled_on_either_side():
     # Outside untraced(), a span is kept as usual.
     with tracer.start_as_current_span("kept") as kept:
         assert kept.is_recording()
+
+
+def test_the_checks_run_after_the_streamed_reply_and_are_saved_on_its_trace(client_for):
+    import json as _json
+
+    tracing = FakeTracing(ONE_TURN)
+    client = client_for(tracing)
+    session = client.post("/sessions").json()["id"]
+    with client.stream("POST", "/chat/stream", json={"session_id": session, "message": "chicken"}) as response:
+        events = [_json.loads(line) for line in response.iter_lines() if line]
+    # The reply is still the last line: the checks send nothing to the screen.
+    assert events[-1]["type"] == "reply"
+    saved = tracing.saved[TRACE]
+    assert len(saved) == 8 and all(s["value"] == 1.0 for s in saved[:5])
+    assert next(s for s in saved if s["name"] == "check: rules")["comment"] == "no rules in this request"

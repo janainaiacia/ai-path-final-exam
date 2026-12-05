@@ -243,7 +243,8 @@ def test_the_stream_sends_each_step_when_it_finishes_then_the_reply(client_for):
         assert response.headers["content-type"].startswith("application/x-ndjson")
         events = [json.loads(line) for line in response.iter_lines() if line]
     steps = [e for e in events if e["type"] == "step"]
-    assert [e["node"] for e in steps] == ["load memory", "read the message", "search", "estimate", "reply", "save memory"]
+    assert [e["node"] for e in steps] == ["load memory", "read the message", "search", "recipe agent", "choose",
+                                          "estimate", "reply", "save memory"]
     # The language is known after "read the message", so the screen can show the steps in it.
     assert steps[0]["language"] is None and steps[1]["language"] == "es"
     assert events[-1]["type"] == "reply" and events[-1]["reply"]["kind"] == "new"

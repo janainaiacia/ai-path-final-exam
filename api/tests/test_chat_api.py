@@ -50,7 +50,7 @@ def test_new_returns_cards_and_saves_what_was_shown(client_for):
     assert body["kind"] == "new"
     assert [c["title"] for c in body["cards"]] == ["Chicken Cacciatore", "Simple Chicken Cacciatore", "Carl'S Chicken Cacciatore"]
     assert body["recipe"] is None
-    assert [s["name"] for s in body["steps"]] == ["load memory", "read the message", "search recipes", "estimate recipes", "write the reply", "save memory"]
+    assert [s["name"] for s in body["steps"]] == ["load memory", "read the message", "search recipes", "recipe agent", "estimate recipes", "write the reply", "save memory"]
 
     messages = client.get(f"/sessions/{session}/messages").json()
     assert [m["role"] for m in messages] == ["user", "assistant"]
@@ -59,8 +59,9 @@ def test_new_returns_cards_and_saves_what_was_shown(client_for):
 
 
 def test_refine_leaves_out_what_was_shown_and_new_starts_again(client_for):
-    # Only 2 recipes are left for "give me more", so the recipe agent runs and keeps both.
-    client, tools = client_for(NEW, {"kind": "refine", "refers_to": [], "count": None}, NEW, agent=[{"keep": [7, 8]}])
+    # Only 2 recipes are left for "give me more", and the recipe agent keeps both.
+    client, tools = client_for(NEW, {"kind": "refine", "refers_to": [], "count": None}, NEW,
+                               agent=[{"keep": [4280, 121648, 384224]}, {"keep": [7, 8]}])
     session = client.post("/sessions").json()["id"]
     chat(client, session, "chicken cacciatore")
     body = chat(client, session, "give me more")

@@ -251,7 +251,7 @@ export default function App() {
     <div className="app">
       <Sidebar sessions={sessions} currentId={route.id} onTrace={route.screen === "trace"} />
       {route.screen === "trace" ? (
-        <TraceScreen sessionId={route.id} messages={messages} />
+        <TraceScreen sessionId={route.id} messages={messages} language={info?.language} />
       ) : (
         <>
           <main className="chat-main">

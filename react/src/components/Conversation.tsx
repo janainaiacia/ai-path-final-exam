@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Card, Compared, Kind, Recipe, StepEvent } from "../api";
-import { stepNames } from "../words";
+import { stepNames, words } from "../words";
 import { Comparison } from "./Comparison";
 import { FullRecipe } from "./FullRecipe";
 import { Check, Leaf, Send } from "./icons";
@@ -40,7 +40,8 @@ interface Props {
 export function Conversation({ items, language, quickReplies, sending, progress = [], error, notice, onSend, onPick }: Props) {
   const [draft, setDraft] = useState("");
   // The session language is known after "read the message". Before, the chat language, or English.
-  const done = stepNames(progress.map((s) => s.node), progress.at(-1)?.language ?? language);
+  const progressLanguage = progress.at(-1)?.language ?? language;
+  const done = stepNames(progress.map((s) => s.node), progressLanguage);
   const log = useRef<HTMLDivElement>(null);
 
   // Keep the newest message in view.
@@ -94,7 +95,7 @@ export function Conversation({ items, language, quickReplies, sending, progress 
           <div className="bot" aria-live="polite">
             <span className="bot-avatar"><Leaf /></span>
             <div className="bot-body">
-              <p className="bot-text muted">TastyAI is thinking…</p>
+              <p className="bot-text muted">{words(progressLanguage).thinking}</p>
               {done.length > 0 && (
                 <ul className="progress small muted" aria-label="Steps so far">
                   {done.map((name) => <li key={name}><Check size={12} />{name}</li>)}

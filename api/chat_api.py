@@ -14,11 +14,15 @@ from datetime import datetime
 from uuid import UUID
 
 import psycopg
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+import checks
+import judge
+from checks import Done
 from estimates import Estimator, PostgresEstimates
+from evaluation import check_turn
 from graph import build_graph
 from llm import TURN_SECONDS, ChatModel, OpenRouterChat, time_limit
 from memory import PROCEDURAL, Memory, PostgresMemory
@@ -191,6 +195,17 @@ class Message(BaseModel):
     """For a reply: the id of its trace on Langfuse (spec 014). Empty when traces were off."""
 
 
+class Score(BaseModel):
+    """One check or one judge question of a turn (spec 016), as Langfuse keeps it on the trace."""
+
+    name: str
+    """Such as "check: rules" or "judge: answered"."""
+    value: float
+    """A check: 1 for pass, 0 for fail. A judge question: 1 to 5."""
+    comment: str | None = None
+    """What the check found, or the judge's short reason, in the chat language."""
+
+
 class TurnTotals(BaseModel):
     """One turn on Langfuse: the time of the whole turn, and all its tokens and cost."""
 
@@ -198,6 +213,8 @@ class TurnTotals(BaseModel):
     latency_ms: int
     tokens: int
     cost: float
+    scores: list[Score] = []
+    """The five checks and the three judge scores (spec 016). Empty until they arrive, a few seconds after the reply."""
 
 
 class SessionTrace(BaseModel):
@@ -258,9 +275,14 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
         return NewSession(id=await store.create_session())
 
     @app.post("/chat")
-    async def chat(request: ChatRequest) -> ChatResponse:
-        """Send one message and get the reply. Every message of a chat sends the same session id."""
-        return await _run_turn(request, await _load(request))
+    async def chat(request: ChatRequest, background: BackgroundTasks) -> ChatResponse:
+        """Send one message and get the reply. Every message of a chat sends the same session id.
+
+        The checks of the reply run after it is sent (spec 016).
+        """
+        response, check = await _run_turn(request, await _load(request))
+        background.add_task(check)
+        return response
 
     @app.post("/chat/stream", response_class=StreamingResponse,
               responses={200: {"content": {"application/x-ndjson": {}}}})
@@ -270,14 +292,17 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
         The answer is one JSON object per line: {"type": "step", "node": ..., "language": ...} for each
         node, then {"type": "reply", "reply": ChatResponse}, or {"type": "error", "detail": ...}.
         The turn runs on its own, so it is still saved when the screen closes before the end.
+        After the reply line, the checks of the reply run (spec 016), and then the answer ends. The
+        screen does not wait for that: it has the reply.
         """
         loaded = await _load(request)
         events: asyncio.Queue[dict | None] = asyncio.Queue()
 
         async def run() -> None:
             try:
-                response = await _run_turn(request, loaded, events.put)
+                response, check = await _run_turn(request, loaded, events.put)
                 await events.put({"type": "reply", "reply": response.model_dump(mode="json")})
+                await check()
             except Exception:
                 log.exception("the turn of session %s failed", request.session_id)
                 await events.put({"type": "error", "detail": "The message could not be answered. Please try again."})
@@ -302,8 +327,12 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
         return loaded
 
     async def _run_turn(request: ChatRequest, loaded: dict,
-                        on_step: Callable[[dict], Awaitable[None]] | None = None) -> ChatResponse:
-        """One turn: the graph, then the saved messages. on_step hears each node when it finishes."""
+                        on_step: Callable[[dict], Awaitable[None]] | None = None,
+                        ) -> tuple[ChatResponse, Callable[[], Awaitable[list[dict]]]]:
+        """One turn: the graph, then the saved messages. on_step hears each node when it finishes.
+
+        It also returns the checks of the reply (spec 016), for the caller to run after the reply is sent.
+        """
         # One trace on Langfuse for each message, with the chat's session id (spec 014). If Langfuse
         # fails, the turn still runs (spec 015). One message has at most TURN_SECONDS in total.
         with safe_turn(tracing, str(request.session_id), request.message) as traced, time_limit(TURN_SECONDS):
@@ -338,8 +367,8 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
             log.info("translation %s", json.dumps(turn["translation"]))
         if kind in ("new", "refine"):
             log.info(
-                "search limits=%s good_enough=%s reasons=%s agent_searches=%s relaxed=%s",
-                json.dumps(turn.get("limits")), turn.get("good_enough"), turn.get("reasons"),
+                "search limits=%s reasons=%s agent_searches=%s relaxed=%s",
+                json.dumps(turn.get("limits")), turn.get("reasons"),
                 turn.get("agent_searches"), turn.get("relaxed"),
             )
         picked = turn.get("recipe") if kind == "confirm" else None
@@ -349,6 +378,17 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
             compared_ids=[c["id"] for c in turn.get("compared", [])] if kind == "compare" else None,
             trace_id=traced.trace_id,
         )
+        done = Done(
+            message=request.message, kind=kind, language=turn.get("language") or "en", reply=turn["reply"],
+            quick_replies=turn.get("quick_replies", []), history=turn.get("history", []), cards=cards,
+            compared=turn.get("compared", []) if kind == "compare" else [], recipe=picked,
+            options=turn.get("options", []) if kind == "confirm" else [], always=turn.get("always", {}),
+            this_meal=turn.get("this_meal", {}), limits=turn.get("limits", {}), relaxed=turn.get("relaxed", []),
+        )
+
+        async def check() -> list[dict]:
+            return await check_turn(done, model, tools, tracing, traced.trace_id, traced.span_id, str(request.session_id))
+
         return ChatResponse(
             reply=turn["reply"],
             kind=kind,
@@ -360,7 +400,7 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
             recipe=turn.get("recipe") if kind == "confirm" else None,
             meal_rules=describe_meal(turn.get("this_meal", {})),
             learned=turn.get("learned", []),
-        )
+        ), check
 
     @app.get("/sessions")
     async def sessions() -> list[SessionItem]:
@@ -414,8 +454,9 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
         """The time, tokens, and cost of each turn of one chat, read from Langfuse (spec 014)."""
         if await store.get_session(session_id) is None:
             raise HTTPException(404, "Session not found.")
-        found = await _read_langfuse(session_id=str(session_id))
-        return SessionTrace(turns=[TurnTotals(trace_id=t, **values) for t, values in by_turn(found).items()])
+        found = by_turn(await _read_langfuse(session_id=str(session_id)))
+        scores = await asyncio.gather(*(_read_scores(t) for t in found))
+        return SessionTrace(turns=[TurnTotals(trace_id=t, **values, scores=s) for (t, values), s in zip(found.items(), scores)])
 
     @app.get("/sessions/{session_id}/trace/{trace_id}")
     async def turn_trace(session_id: UUID, trace_id: str) -> TurnTrace:
@@ -438,6 +479,17 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
         except Exception:
             log.exception("reading Langfuse failed for %s", which)
             raise HTTPException(502, "Could not read the trace from Langfuse.")
+
+    async def _read_scores(trace_id: str) -> list[dict]:
+        """The scores of one turn. If Langfuse fails to give them, the turn still shows its time and cost."""
+        try:
+            found = await tracing.scores(trace_id)
+        except Exception:
+            log.exception("reading the scores of trace %s failed", trace_id)
+            return []
+        # Always in the same order: the five checks, then the three judge questions.
+        order = {name: i for i, name in enumerate([*checks.NAMES, *judge.NAMES])}
+        return sorted(found, key=lambda s: order.get(s["name"], len(order)))
 
     async def _with_picks_and_compares(found: list[dict], session_id: UUID) -> list[dict]:
         """An old chat shows its picks and compares again, from what is already saved (spec 011, Changes).

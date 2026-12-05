@@ -58,3 +58,16 @@ class ReplyAnswer(BaseModel):
     message: str = Field(min_length=1)
     quick_replies: Any = None
     titles: Any = None
+
+
+class JudgeScore(BaseModel):
+    score: int = Field(ge=1, le=5)
+    reason: str = ""
+
+
+class JudgeAnswer(BaseModel):
+    """The judge call (spec 016): a score from 1 to 5 and a short reason for each of the three questions."""
+
+    answered: JudgeScore
+    short_and_useful: JudgeScore
+    reads_well: JudgeScore

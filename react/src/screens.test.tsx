@@ -2,11 +2,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App, { parseRoute } from "./App";
-import type { ChatResponse, Message, Recipe } from "./api";
+import { api, type ChatResponse, type Message, type Recipe, type Score } from "./api";
 import { RecipeCard } from "./components/RecipeCards";
 import { FullRecipe } from "./components/FullRecipe";
 import { Comparison } from "./components/Comparison";
-import { TraceScreen, turnsOf } from "./components/TraceScreen";
+import { CHECK_POLL_MS, TraceScreen, turnsOf } from "./components/TraceScreen";
 import { cost, latency } from "./format";
 import { words } from "./words";
 
@@ -252,8 +252,9 @@ describe("the app", () => {
     const steps = await screen.findByLabelText("Steps so far");
     await waitFor(() => expect(within(steps).getAllByRole("listitem").map((li) => li.textContent))
       .toEqual(["Leyendo tu mensaje", "Buscando recetas"]));
-    // The recipe agent's nodes share one name, shown once.
-    for (const node of ["recipe agent", "think", "use the tools", "think"]) send({ type: "step", node, language: "es" });
+    expect(screen.getByText("TastyAI está pensando…")).toBeTruthy();
+    // The recipe agent and its tools share one name, shown once.
+    for (const node of ["recipe agent", "use the tools", "recipe agent"]) send({ type: "step", node, language: "es" });
     await waitFor(() => expect(within(steps).getAllByRole("listitem")).toHaveLength(3));
 
     send({ type: "reply", reply: { reply: "Aquí tienes.", kind: "new", language: "es", quick_replies: [], steps: STEPS,
@@ -633,5 +634,91 @@ describe("the Session trace screen (spec 014)", () => {
     ready = true;
     fireEvent.click(screen.getByText("Try again"));
     expect(await screen.findByRole("table", { name: "Steps" })).toBeTruthy();
+  });
+});
+
+describe("the checks on the Session trace screen (spec 016)", () => {
+  const S = "11111111-2222-3333-4444-555555555555";
+  const T = "0af7651916cd43dd8448eb211c80319c";
+  const at = "2026-12-05T12:00:00Z";
+  const MESSAGES: Message[] = [
+    { id: 1, role: "user", content: "busco una cena con pollo", kind: "new", created_at: at, cards: [] },
+    { id: 2, role: "assistant", content: "Aquí tienes.", kind: null, created_at: at, cards: [], trace_id: T },
+  ];
+  const SCORES: Score[] = [
+    { name: "check: language", value: 1, comment: "lingua found es (0.98)" },
+    { name: "check: recipe ids", value: 1, comment: "all 3 ids exist" },
+    { name: "check: rules", value: 0, comment: "Lemon Chicken has lemon" },
+    { name: "check: shape", value: 1, comment: "3 cards" },
+    { name: "check: private rules", value: 1, comment: "no sentence of the private rules and no key" },
+    { name: "judge: answered", value: 5, comment: "Muestra lo que pidió." },
+    { name: "judge: short and useful", value: 2, comment: "Demasiado larga." },
+    { name: "judge: reads well", value: 5, comment: "Natural." },
+  ];
+  const TRACE = { trace_id: T, latency_ms: 4000, tokens: 2000, cost: 0.004, steps: [] };
+
+  function traceApi(scores: () => Score[]) {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = url.replace(/^\/api/, "");
+      if (path === `/sessions/${S}/trace`) {
+        return new Response(JSON.stringify({ turns: [{ trace_id: T, latency_ms: 4000, tokens: 2000, cost: 0.004, scores: scores() }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify(TRACE), { status: 200 });
+    }));
+  }
+
+  it("shows the five checks and the three judge scores in the chat language, with the reason on hover", async () => {
+    traceApi(() => SCORES);
+    render(<TraceScreen sessionId={S} messages={MESSAGES} language="es" />);
+    const checks = await screen.findByLabelText("Comprobaciones");
+    // The turn list has a short summary. A failed check or a low judge score makes it red.
+    const line = screen.getByText("4/5 comprobaciones · juez 4.0");
+    expect(line.className).toContain("bad");
+    const rules = within(checks).getByText("Reglas cumplidas").closest("li")!;
+    expect(rules.className).toBe("bad");
+    expect(rules.getAttribute("title")).toBe("Lemon Chicken has lemon");
+    expect(within(rules).getByText("falla")).toBeTruthy();
+    expect(within(within(checks).getByText("Idioma").closest("li")!).getByText("correcto")).toBeTruthy();
+    const short = within(checks).getByText("Corta y útil").closest("li")!;
+    expect(short.className).toBe("bad");
+    expect(short.getAttribute("title")).toBe("Demasiado larga.");
+    expect(within(short).getByText("2/5")).toBeTruthy();
+    expect(within(checks).getByText("Respondió lo pedido").closest("li")!.className).toBe("");
+  });
+
+  it("says Checking in the chat language until the scores arrive", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let arrived = false;
+      traceApi(() => (arrived ? SCORES : []));
+      render(<TraceScreen sessionId={S} messages={MESSAGES} language="pt" />);
+      const checks = await screen.findByLabelText("Verificações");
+      await waitFor(() => expect(within(checks).getByText("Verificando…")).toBeTruthy());
+      arrived = true;
+      await vi.advanceTimersByTimeAsync(CHECK_POLL_MS);
+      await waitFor(() => expect(within(screen.getByLabelText("Verificações")).getByText("Regras mantidas")).toBeTruthy());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows no judge score when the judge failed", async () => {
+    traceApi(() => SCORES.slice(0, 5));
+    render(<TraceScreen sessionId={S} messages={MESSAGES} />);
+    expect(await screen.findByText("No judge score")).toBeTruthy();
+    expect(screen.getByText("4/5 checks · judge –")).toBeTruthy();
+  });
+
+  it("does not wait for the checks: the chat has the reply as soon as its line arrives", async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(JSON.stringify({ type: "reply", reply: { reply: "Hola", kind: "other" } }) + "\n"));
+        // The answer stays open while the API runs the checks.
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200 })));
+    const reply = await api.chat(S, "hola");
+    expect(reply.reply).toBe("Hola");
   });
 });

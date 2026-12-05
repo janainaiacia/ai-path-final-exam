@@ -73,6 +73,20 @@ First I made the loop a small graph inside the "recipe agent" node. But Langfuse
 
 The orchestrator graph also has a name now, "orchestrator". On Langfuse it is the span that holds every node of the turn. Before, it had LangGraph's default name, "LangGraph".
 
+Later the same day, I changed the names. On Langfuse, the robot icon was on "recipe agent", but that node only prepared the work, and the loop went back to "think", so the agent did not look like it tried again. Now the node that calls the model is "recipe agent", and there is no "think" node. The graph is: "search", then "recipe agent", which goes to "use the tools" when the model asks for a tool, and "use the tools" goes back to "recipe agent". When the model answers without a tool, "recipe agent" goes to "choose". This is the ReAct shape: the model reasons, acts with a tool, sees the result, and reasons again.
+
+### 2026-12-04 — the agent always chooses, from 20 recipes
+
+Before this change, the code checked if the first search was good enough, and the agent ran only when it was not. Without a time or nutrition rule, the first search asked only for the number of recipes to show, such as 3, and each search of the agent brought 5. With a rule, each search brought 10. So when the agent ran without a rule, it started with only 3 recipes.
+
+Now every search brings 20 recipes, or the number the person asked for when it is bigger. The search ranks the recipes only by how close their meaning is to the search words, so some of them may not be what the person wants. The agent now runs on every `new` and `refine` turn. It reads the 20 and keeps the best ones. If too few fit, it searches again, at most 3 times, as before. The code still checks what the agent keeps against the rules, and it still tells the agent what it noticed about the first search, such as "only 1 recipes meet the rules".
+
+The reason: I asked a friend if the trace looks like a real agent, and the answer was that the agent should decide if the recipes fit and search again when they do not. With 3 recipes, the agent had almost no choice. With 20, choosing is real work.
+
+This costs one or two more model calls on each search turn, and with a time or nutrition rule, 20 estimates instead of 10. Saved estimates are not made again.
+
+When I compared the exam conversation with and without this change, the first message was better: a low-carb lasagna instead of a 3-hour "Easy Italiano". But after "¿algo más rápido?", the agent put a 45-minute cacciatore first and a 40-minute one second, and "la primera" picked the slower one. So on a `refine` turn, the code now orders the recipes the agent kept by the rule the person just changed: the fastest first after "faster", the fewest carbs first after "less carbs". This order has one right answer, so the code does it, not the agent. On a `new` message, every rule is new, so the agent's order stays.
+
 ## Not in this step
 
 - No translation, no speed rules, and no failure rules. They come in later steps.

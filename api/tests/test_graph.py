@@ -26,10 +26,10 @@ def step_names(result):
 def test_new_searches_with_the_english_words_and_shows_three_cards():
     label = {"kind": "new", "refers_to": [], "count": None, "search_words": "chicken cacciatore"}
     result, model, tools = run(label, message="Quiero un pollo cacciatore")
-    assert step_names(result) == ["load memory", "read the message", "search recipes", "estimate recipes", "write the reply", "save memory"]
+    assert step_names(result) == ["load memory", "read the message", "search recipes", "recipe agent", "estimate recipes", "write the reply", "save memory"]
     assert [c["position"] for c in result["cards"]] == [1, 2, 3]
     assert tools.searches == [
-        {"query": "chicken cacciatore", "count": 3, "leave_out_ids": [], "must_have": [], "avoid": [],
+        {"query": "chicken cacciatore", "count": 20, "leave_out_ids": [], "must_have": [], "avoid": [],
          "title_lookup": False}
     ]
 
@@ -38,9 +38,10 @@ def test_refine_leaves_out_the_recipes_already_shown_and_uses_the_count():
     history = [{"role": "user", "content": "chicken cacciatore"}, {"role": "assistant", "content": "Here."}]
     label = {"kind": "refine", "refers_to": [], "count": 2, "search_words": "chicken cacciatore"}
     result, _, tools = run(label, "give me 2 more", SHOWN, history)
-    assert step_names(result) == ["load memory", "read the message", "search recipes", "estimate recipes", "write the reply", "save memory"]
+    assert step_names(result) == ["load memory", "read the message", "search recipes", "recipe agent", "estimate recipes", "write the reply", "save memory"]
     assert tools.searches[0]["leave_out_ids"] == [4280, 121648, 384224]
-    assert tools.searches[0]["count"] == 2
+    # The search brings 20, and the agent keeps the 2 asked for.
+    assert tools.searches[0]["count"] == 20
     assert tools.searches[0]["query"] == "chicken cacciatore"
     assert [c["id"] for c in result["cards"]] == [7, 8]
 
@@ -88,6 +89,6 @@ def test_reading_uses_temperature_0_and_the_reply_0_5():
 
 def test_every_step_has_a_kind_a_latency_and_tokens():
     result, _, _ = run({"kind": "new", "refers_to": [], "count": None})
-    assert [s["kind"] for s in result["steps"]] == ["function", "model call", "MCP tool", "API tool", "model call", "function"]
+    assert [s["kind"] for s in result["steps"]] == ["function", "model call", "MCP tool", "agent", "API tool", "model call", "function"]
     assert all(s["latency_ms"] >= 0 for s in result["steps"])
-    assert [s["tokens"] for s in result["steps"]] == [0, 100, 0, 80, 50, 0]
+    assert [s["tokens"] for s in result["steps"]] == [0, 100, 0, 60, 80, 50, 0]

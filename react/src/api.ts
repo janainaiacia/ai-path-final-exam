@@ -120,12 +120,24 @@ export interface Message {
   trace_id?: string | null;
 }
 
+/** One check or one judge question of a turn (spec 016), as Langfuse keeps it on the trace. */
+export interface Score {
+  /** Such as "check: rules" or "judge: answered". */
+  name: string;
+  /** A check: 1 for pass, 0 for fail. A judge question: 1 to 5. */
+  value: number;
+  /** What the check found, or the judge's short reason. */
+  comment?: string | null;
+}
+
 /** One turn on Langfuse: the time of the whole turn, and all its tokens and cost (spec 014). */
 export interface TurnTotals {
   trace_id: string;
   latency_ms: number;
   tokens: number;
   cost: number;
+  /** The five checks and the three judge scores (spec 016). Empty until they arrive. */
+  scores?: Score[];
 }
 
 /** One step of a turn. Only the name, the time, the tokens and the cost: never the text sent to a model. */
@@ -196,6 +208,7 @@ type StreamEvent =
 /**
  * Spec 015: POST /chat/stream answers with one JSON object per line: a "step" each time a node of the
  * graph finishes, then the "reply". So the screen shows each step while the message runs.
+ * The screen stops reading at the reply line.
  */
 async function chatStream(body: object, onStep?: (step: StepEvent) => void): Promise<ChatResponse> {
   const response = await fetch(BASE + "/chat/stream", {
@@ -223,6 +236,11 @@ async function chatStream(body: object, onStep?: (step: StepEvent) => void): Pro
     while ((end = buffer.indexOf("\n")) >= 0) {
       read(buffer.slice(0, end));
       buffer = buffer.slice(end + 1);
+    }
+    // Spec 016: after the reply the API runs the checks before the answer ends. The screen does not wait.
+    if (reply) {
+      reader.cancel().catch(() => undefined);
+      return reply;
     }
   }
   read(buffer + decoder.decode());

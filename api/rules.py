@@ -266,6 +266,26 @@ def newest_rules(before: dict, after: dict) -> list[str]:
     return out
 
 
+NUMBER_OF_RULE = {"time": "total_minutes", "carbs": "carbs_g"}
+
+
+def order_by_newest(recipes: list[dict], newest: list[str]) -> list[dict]:
+    """The recipes with the best number of the newest rule first, such as the fastest for "faster".
+
+    The order has one right answer, so the code does it, not the agent. A tie keeps the agent's order.
+    A recipe with no estimate goes last.
+    """
+    fields = [NUMBER_OF_RULE[rule] for rule in newest if rule in NUMBER_OF_RULE]
+    if not fields:
+        return recipes
+
+    def key(recipe: dict):
+        estimate = recipe.get("estimate")
+        return (0, *(estimate[f] for f in fields)) if estimate else (1,)
+
+    return sorted(recipes, key=key)
+
+
 def prefer_words(always: dict, this_meal: dict) -> list[str]:
     """The saved prefers and the prefers of this meal. They push the search, they do not filter."""
     return words(clean_always(always)["prefer"] + clean_this_meal(this_meal)["prefer"])

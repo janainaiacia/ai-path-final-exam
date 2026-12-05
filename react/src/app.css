@@ -295,6 +295,14 @@ a:hover { color: var(--indigo-dark); }
 .trace-track { position: relative; height: 10px; border-radius: 3px; background: var(--indigo-light); display: flex; overflow: hidden; }
 .trace-track i { display: block; height: 100%; border-radius: 3px; min-width: 2px; }
 .trace-error { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+/* Spec 016: the checks of a turn. A failed check or a low judge score is red. */
+.checks { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.checks .eyebrow { margin: 0; }
+.check-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.check-list li { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: var(--indigo-light); font-size: 13px; cursor: help; }
+.check-value { font-weight: 600; }
+.check-list li.bad, .checks-line.bad { color: var(--red); }
+.check-list li.bad { background: var(--red-light); }
 
 /* Narrow screens: Insights becomes a panel over the chat, and the list closes. */
 @media (max-width: 900px) {

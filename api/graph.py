@@ -1,13 +1,12 @@
 """Spec 006: the orchestrator, a LangGraph graph. One run is one turn.
 
-load memory --> read the message --kind--> search (new, refine) --good enough--> estimate --> reply --> save memory
-                                                                --not enough--> recipe agent --> estimate
+load memory --> read the message --kind--> search (new, refine) --> recipe agent <-> use the tools, then choose --> estimate --> reply --> save memory
                                            compare               ------------------------------> reply
                                            open recipe (confirm) --> make the picture + translate -->
                                            (other) ---------------------------------------------->
 
-Spec 009 added the recipe agent and the estimates. The first search is ordinary code. The
-agent runs only when the first search was not good enough.
+Spec 009 added the recipe agent and the estimates. The first search is ordinary code, and it brings
+20 recipes. The agent chooses the best of them, and it can search again (spec 009, Changes 2026-12-04).
 Spec 012 added long-term memory: the first node loads it, and the last node saves it.
 Spec 013 added the picture of the dish. It runs before the reply, while the recipe is still in English.
 Spec 015: every model call has the fallback rule and a safe default. On a confirm, the picture and
@@ -78,13 +77,12 @@ class Turn(TypedDict, total=False):
     count: int | None
     # The time or nutrition rules that this message added. They win when a rule is relaxed.
     newest_rules: list[str]
-    # Filled by the search: every recipe it found, the limits as numbers, and whether the
-    # results were good enough to skip the agent, or why not.
+    # Filled by the search: every recipe it found, the limits as numbers, and notes for the agent,
+    # such as "only 1 recipes meet the rules".
     candidates: list[dict]
     limits: dict
-    good_enough: bool
     reasons: list[str]
-    # The recipe agent's work while it runs: "recipe agent" starts it, "think" and "use the tools" change it,
+    # The recipe agent's work while it runs: the first "recipe agent" starts it, "recipe agent" and "use the tools" change it,
     # and "choose" turns it into cards (spec 009, Changes).
     agent_work: agent.Work | None
     # Filled by the recipe agent.
@@ -222,7 +220,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         query = dish_name or " ".join([words, *rules.prefer_words(always, meal)])
         leave_out = _leave_out(turn)
         found = await tools.search(
-            query, agent.search_size(count, limits) if has_rule else count, leave_out,
+            query, agent.search_size(count), leave_out,
             must_have=meal.get("must_have", []),
             avoid=rules.avoid_list(always, meal),
             title_lookup=bool(dish_name),
@@ -236,6 +234,8 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             for c in candidates:
                 c["estimate"] = estimates.get(c["id"])
 
+        # Notes for the agent. The agent always chooses (spec 009, Changes 2026-12-04), but these help it
+        # see at once why it may need to search again.
         passing = [c for c in candidates if rules.passes(c["estimate"], limits)]
         reasons = []
         if len(candidates) < count:
@@ -244,36 +244,14 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             reasons.append(f"only {len(passing)} recipes meet the rules, and {count} are needed")
         if not any(c["close"] for c in candidates):
             reasons.append("no recipe is close to the search words")
-        return {
-            "candidates": candidates,
-            "limits": limits,
-            "good_enough": not reasons,
-            "reasons": reasons,
-            "cards": _cards(passing[:count]) if not reasons else [],
-            "relaxed": [],
-            "steps": steps,
-        }
+        return {"candidates": candidates, "limits": limits, "reasons": reasons, "relaxed": [], "steps": steps}
 
     async def recipe_agent(turn: Turn) -> dict:
-        meal, always = turn.get("this_meal", {}), turn.get("always", {})
-        request = agent.Request(
-            search_words=turn.get("search_words") or turn["message"],
-            dish_name=turn.get("dish_name", ""),
-            must_have=meal.get("must_have", []),
-            prefer=rules.prefer_words(always, meal),
-            # The same avoid list as the first search, joined again by the code.
-            avoid=rules.avoid_list(always, meal),
-            leave_out=_leave_out(turn),
-            count=turn.get("count") or DEFAULT_COUNT,
-            limits=turn["limits"],
-            newest=turn.get("newest_rules", []),
-            reasons=turn["reasons"],
-            candidates=turn["candidates"],
-        )
-        return {"agent_work": agent.begin(request)}
+        """The recipe agent's model call, which reasons and asks for tools (spec 009, Changes 2026-12-04).
 
-    async def think(turn: Turn) -> dict:
-        work = turn["agent_work"]
+        The first time in a turn, it starts the agent's work from the search. "use the tools" comes back here.
+        """
+        work = turn.get("agent_work") or agent.begin(_agent_request(turn))
         return {"agent_work": work, "steps": await agent.think(model, work)}
 
     async def use_the_tools(turn: Turn) -> dict:
@@ -282,8 +260,13 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
 
     async def choose(turn: Turn) -> dict:
         result = agent.choose(turn["agent_work"])
+        chosen = result.chosen
+        if turn["kind"] == "refine":
+            # The person just changed a rule, such as "faster": the best number of that rule comes first.
+            # On a "new" message every rule is new, so the agent's order stays.
+            chosen = rules.order_by_newest(chosen, turn.get("newest_rules", []))
         return {
-            "cards": _cards(result.chosen),
+            "cards": _cards(chosen),
             "relaxed": result.relaxed,
             "agent_searches": result.searches,
             "agent_work": None,
@@ -468,7 +451,6 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
     graph.add_node("read the message", read_message)
     graph.add_node("search", search)
     graph.add_node("recipe agent", recipe_agent)
-    graph.add_node("think", think)
     graph.add_node("use the tools", use_the_tools)
     graph.add_node("choose", choose)
     graph.add_node("estimate", estimate)
@@ -486,22 +468,21 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         RunnableLambda(lambda turn: turn["kind"], name="route by kind"),
         {"new": "search", "refine": "search", "compare": "compare", "confirm": "open the recipe", "other": "reply"},
     )
+    # The recipe agent chooses the recipes of every search (spec 009, Changes 2026-12-04).
+    graph.add_edge("search", "recipe agent")
+    # The recipe agent's loop, like ReAct: the agent reasons, uses the tools, reasons again, ..., then choose (spec 009, Changes).
     graph.add_conditional_edges(
-        "search", RunnableLambda(lambda turn: "estimate" if turn["good_enough"] else "recipe agent",
-                                 name="route after search"),
-        {"estimate": "estimate", "recipe agent": "recipe agent"},
-    )
-    # The recipe agent's loop: think, use the tools, think again, ..., then choose (spec 009, Changes).
-    graph.add_edge("recipe agent", "think")
-    graph.add_conditional_edges(
-        "think", RunnableLambda(lambda turn: "use the tools" if agent.wants_tools(turn["agent_work"]) else "choose",
-                                name="route after think"),
+        "recipe agent",
+        RunnableLambda(lambda turn: "use the tools" if agent.wants_tools(turn["agent_work"]) else "choose",
+                       name="route after the agent"),
         {"use the tools": "use the tools", "choose": "choose"},
     )
+    # ReAct: the tools' results go back to the agent, which reasons again.
     graph.add_conditional_edges(
-        "use the tools", RunnableLambda(lambda turn: "think" if agent.can_think_again(turn["agent_work"]) else "choose",
-                                        name="route after the tools"),
-        {"think": "think", "choose": "choose"},
+        "use the tools",
+        RunnableLambda(lambda turn: "recipe agent" if agent.can_think_again(turn["agent_work"]) else "choose",
+                       name="route after the tools"),
+        {"recipe agent": "recipe agent", "choose": "choose"},
     )
     graph.add_edge("choose", "estimate")
     # Spec 015: the picture and the translation run at the same time. The reply waits for both.
@@ -573,6 +554,25 @@ def _final_recipe(turn: Turn) -> dict | None:
     if turn.get("picture"):
         out["image"] = turn["picture"]
     return out
+
+
+def _agent_request(turn: Turn) -> agent.Request:
+    """What the recipe agent gets: the request after the read call, and the candidates of the search."""
+    meal, always = turn.get("this_meal", {}), turn.get("always", {})
+    return agent.Request(
+        search_words=turn.get("search_words") or turn["message"],
+        dish_name=turn.get("dish_name", ""),
+        must_have=meal.get("must_have", []),
+        prefer=rules.prefer_words(always, meal),
+        # The same avoid list as the first search, joined again by the code.
+        avoid=rules.avoid_list(always, meal),
+        leave_out=_leave_out(turn),
+        count=turn.get("count") or DEFAULT_COUNT,
+        limits=turn["limits"],
+        newest=turn.get("newest_rules", []),
+        reasons=turn["reasons"],
+        candidates=turn["candidates"],
+    )
 
 
 def _leave_out(turn: Turn) -> list[int]:

@@ -1,5 +1,6 @@
 // Spec 010: the words the screen adds around the recipe come from this fixed list, in the
 // language of the chat. The frame of the app (session list, Insights) stays in English.
+// Spec 016: the checks on the Session trace screen also follow the chat language.
 
 export const LANGUAGE_NAMES: Record<string, string> = { en: "English", es: "Español", pt: "Português" };
 
@@ -30,15 +31,35 @@ const EN = {
   choose: "Choose this recipe",
   // The message a click on a card adds to the chat. {title} is the card title.
   pick: "I'll take {title}",
+  // Spec 015: shown while a message runs, in the chat language once it is known.
+  thinking: "TastyAI is thinking…",
   // Spec 015: when every try of the translation failed, the recipe shows in English with this note.
   englishNote: "The translation is not available right now, so the recipe is in English.",
-  // Spec 015: the steps the screen shows while a message runs, by node of the graph. The recipe agent's
-  // nodes share one name. A node that is not here, such as "load memory", is not shown.
+  // Spec 016: the checks on the Session trace screen. The names come from the Langfuse score names.
+  checks: "Checks",
+  checking: "Checking…",
+  noChecks: "This turn has no checks.",
+  pass: "pass",
+  fail: "fail",
+  judge: "Judge",
+  noJudge: "No judge score",
+  checksSummary: "{passed}/{total} checks · judge {average}",
+  checkNames: {
+    "check: language": "Language",
+    "check: recipe ids": "Recipe ids",
+    "check: rules": "Rules kept",
+    "check: shape": "Shape",
+    "check: private rules": "Private rules",
+    "judge: answered": "Answered the request",
+    "judge: short and useful": "Short and useful",
+    "judge: reads well": "Reads well",
+  } as Record<string, string>,
+  // Spec 015: the steps the screen shows while a message runs, by node of the graph. The recipe agent and
+  // its tools share one name. A node that is not here, such as "load memory", is not shown.
   stepNames: {
     "read the message": "Reading your message",
     search: "Searching recipes",
     "recipe agent": "Looking for better recipes",
-    think: "Looking for better recipes",
     "use the tools": "Looking for better recipes",
     estimate: "Estimating times and nutrition",
     compare: "Comparing the recipes",
@@ -78,12 +99,30 @@ const WORDS: Record<string, Words> = {
     totalNote: "Total es el tiempo hasta que el plato está listo para comer.",
     choose: "Elegir esta receta",
     pick: "Me quedo con {title}",
+    thinking: "TastyAI está pensando…",
     englishNote: "La traducción no está disponible ahora, así que la receta está en inglés.",
+    checks: "Comprobaciones",
+    checking: "Comprobando…",
+    noChecks: "Este turno no tiene comprobaciones.",
+    pass: "correcto",
+    fail: "falla",
+    judge: "Juez",
+    noJudge: "Sin puntuación del juez",
+    checksSummary: "{passed}/{total} comprobaciones · juez {average}",
+    checkNames: {
+      "check: language": "Idioma",
+      "check: recipe ids": "Ids de las recetas",
+      "check: rules": "Reglas cumplidas",
+      "check: shape": "Forma",
+      "check: private rules": "Reglas privadas",
+      "judge: answered": "Respondió lo pedido",
+      "judge: short and useful": "Corta y útil",
+      "judge: reads well": "Se lee bien",
+    },
     stepNames: {
       "read the message": "Leyendo tu mensaje",
       search: "Buscando recetas",
       "recipe agent": "Buscando mejores recetas",
-      think: "Buscando mejores recetas",
       "use the tools": "Buscando mejores recetas",
       estimate: "Estimando tiempos y nutrición",
       compare: "Comparando las recetas",
@@ -118,12 +157,30 @@ const WORDS: Record<string, Words> = {
     totalNote: "Total é o tempo até o prato ficar pronto para comer.",
     choose: "Escolher esta receita",
     pick: "Vou escolher {title}",
+    thinking: "TastyAI está pensando…",
     englishNote: "A tradução não está disponível agora, então a receita está em inglês.",
+    checks: "Verificações",
+    checking: "Verificando…",
+    noChecks: "Este turno não tem verificações.",
+    pass: "passou",
+    fail: "falhou",
+    judge: "Juiz",
+    noJudge: "Sem nota do juiz",
+    checksSummary: "{passed}/{total} verificações · juiz {average}",
+    checkNames: {
+      "check: language": "Idioma",
+      "check: recipe ids": "Ids das receitas",
+      "check: rules": "Regras mantidas",
+      "check: shape": "Formato",
+      "check: private rules": "Regras privadas",
+      "judge: answered": "Respondeu o pedido",
+      "judge: short and useful": "Curta e útil",
+      "judge: reads well": "Lê-se bem",
+    },
     stepNames: {
       "read the message": "Lendo sua mensagem",
       search: "Buscando receitas",
       "recipe agent": "Buscando receitas melhores",
-      think: "Buscando receitas melhores",
       "use the tools": "Buscando receitas melhores",
       estimate: "Estimando tempos e nutrição",
       compare: "Comparando as receitas",

@@ -9,6 +9,9 @@ server inside each tool call, and the MCP server sends its own steps to the same
 
 Langfuse keeps the full text sent to each model. The trace screen of the app reads the trace back
 here and gets only the step names, the time, the tokens, and the cost.
+
+Spec 016: after the reply, the checks run in a "check the reply" step inside the same trace, and
+their results are saved as scores on the trace. The trace screen reads the scores back here too.
 """
 
 import os
@@ -21,6 +24,8 @@ from typing import Any, Protocol
 
 # The span around one message. Its time is the time of the whole turn.
 TURN = "turn"
+# Spec 016: the step of the checks and the judge, after the reply. It is inside the "turn" span.
+CHECK = "check the reply"
 # The client side of an MCP tool call, made by the MCP SDK, such as "MCP send tools/call search_recipes".
 # The server side of the same call is its child: Langfuse keeps it as a TOOL named only "search_recipes".
 TOOL_CALL = "MCP send tools/call "
@@ -28,7 +33,7 @@ TOOL_CALL = "MCP send tools/call "
 WRAPPERS = {TURN, "orchestrator", "LangGraph"}
 # Nodes of the graph that are not a plain function.
 # The recipe agent's nodes are agent steps (spec 009, Changes).
-NODE_KINDS = {"recipe agent": "agent", "think": "agent", "use the tools": "agent", "choose": "agent",
+NODE_KINDS = {"recipe agent": "agent", "use the tools": "agent", "choose": "agent",
               "estimate": "API tool"}
 MODEL_TYPES = {"GENERATION", "EMBEDDING"}
 FIELDS = "basic,model,usage,metrics"
@@ -47,6 +52,8 @@ class Turn:
     callbacks: list = field(default_factory=list)
     """For the graph config: the Langfuse handler for LangGraph."""
     _span: Any = None
+    span_id: str | None = None
+    """The id of the "turn" span, so the checks after the reply go inside it (spec 016)."""
 
     def finish(self, reply: str) -> None:
         if self._span is not None:
@@ -59,6 +66,12 @@ class Tracing(Protocol):
     def turn(self, session_id: str, message: str) -> AbstractContextManager[Turn]: ...
 
     async def observations(self, *, trace_id: str | None = None, session_id: str | None = None) -> list[dict]: ...
+
+    def checking(self, trace_id: str, span_id: str | None, session_id: str) -> AbstractContextManager[None]: ...
+
+    def save_scores(self, trace_id: str, scores: list[dict]) -> None: ...
+
+    async def scores(self, trace_id: str) -> list[dict]: ...
 
     def close(self) -> None: ...
 
@@ -73,6 +86,16 @@ class NoTracing:
         yield Turn(None)
 
     async def observations(self, *, trace_id: str | None = None, session_id: str | None = None) -> list[dict]:
+        return []
+
+    @contextmanager
+    def checking(self, trace_id: str, span_id: str | None, session_id: str) -> Iterator[None]:
+        yield
+
+    def save_scores(self, trace_id: str, scores: list[dict]) -> None:
+        pass
+
+    async def scores(self, trace_id: str) -> list[dict]:
         return []
 
     def close(self) -> None:
@@ -115,7 +138,7 @@ class _SafeTurn(Turn):
     """The same Turn, but finish() never stops the reply."""
 
     def __init__(self, inner: Turn):
-        super().__init__(inner.trace_id, inner.callbacks, inner._span)
+        super().__init__(inner.trace_id, inner.callbacks, inner._span, inner.span_id)
         self._inner = inner
 
     def finish(self, reply: str) -> None:
@@ -157,7 +180,7 @@ class LangfuseTracing:
             # Every step of the turn gets the session id, so the Sessions page shows the chat together.
             propagate_attributes(session_id=session_id, trace_name="chat turn"),
         ):
-            yield Turn(span.trace_id, [_inline(CallbackHandler)()], span)
+            yield Turn(span.trace_id, [_inline(CallbackHandler)()], span, span.id)
 
     async def observations(self, *, trace_id: str | None = None, session_id: str | None = None) -> list[dict]:
         found, cursor = [], None
@@ -169,6 +192,37 @@ class LangfuseTracing:
             cursor = page.meta.cursor if page.meta else None
             if not cursor or not page.data:
                 return found
+
+    @contextmanager
+    def checking(self, trace_id: str, span_id: str | None, session_id: str) -> Iterator[None]:
+        """The "check the reply" step, in the trace of the turn that already ended.
+
+        The get_recipes call and the judge call inside it are recorded under it, with their tokens and cost.
+        """
+        from langfuse import propagate_attributes
+
+        context = {"trace_id": trace_id, **({"parent_span_id": span_id} if span_id else {})}
+        with (
+            self._client.start_as_current_observation(trace_context=context, as_type="evaluator", name=CHECK),
+            propagate_attributes(session_id=session_id, trace_name="chat turn"),
+        ):
+            yield
+
+    def save_scores(self, trace_id: str, scores: list[dict]) -> None:
+        """Each check and each judge question is one score on the trace. A check is a pass or fail score."""
+        for score in scores:
+            self._client.create_score(trace_id=trace_id, name=score["name"], value=score["value"],
+                                      data_type=score["type"], comment=score["comment"])
+
+    async def scores(self, trace_id: str) -> list[dict]:
+        found, cursor = [], None
+        while True:
+            page = await self._client.async_api.scores.get_many(trace_id=trace_id, fields="details", limit=100,
+                                                                cursor=cursor)
+            found += [_score(s) for s in page.data]
+            cursor = page.meta.cursor if page.meta else None
+            if not cursor or not page.data:
+                return _latest(found)
 
     def close(self) -> None:
         self._client.shutdown()
@@ -237,6 +291,21 @@ def _plain(o) -> dict:
         "tokens": int(usage.get("total") or usage.get("input", 0) + usage.get("output", 0)),
         "cost": float(cost or 0),
     }
+
+
+def _score(s) -> dict:
+    """A pass or fail score comes back as true or false. The screen gets 1 or 0, like Langfuse shows it."""
+    value = getattr(s, "value", None)
+    return {"name": s.name, "value": float(value) if isinstance(value, (bool, int, float)) else 0.0,
+            "comment": getattr(s, "comment", None), "at": s.timestamp}
+
+
+def _latest(scores: list[dict]) -> list[dict]:
+    """One score for each name, the newest one, without the time."""
+    newest: dict[str, dict] = {}
+    for s in sorted(scores, key=lambda s: s["at"]):
+        newest[s["name"]] = s
+    return [{k: v for k, v in s.items() if k != "at"} for s in newest.values()]
 
 
 def _ms(start: datetime, end: datetime) -> int:

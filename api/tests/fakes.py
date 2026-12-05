@@ -37,6 +37,9 @@ ESTIMATES = {
 
 DEFAULT_DESCRIPTION = "A golden chicken breast in a red tomato sauce, with herbs on top."
 DEFAULT_REPLY = {"message": "Here you go.", "quick_replies": ["Something faster?", "The second one"]}
+DEFAULT_JUDGMENT = {"answered": {"score": 5, "reason": "It shows what was asked."},
+                    "short_and_useful": {"score": 4, "reason": "Short and clear."},
+                    "reads_well": {"score": 5, "reason": "Natural."}}
 
 
 class FakeModel:
@@ -47,16 +50,17 @@ class FakeModel:
     - reply: the next item of `replies`, or DEFAULT_REPLY. An item can also be a function of the
       DATA the reply call got, so a test can translate the ids it sees.
     - the missing lines: the next item of `retries`.
-    - the recipe agent: the next step of `agent`.
+    - the recipe agent: the next step of `agent`, or else keep the first candidates that meet the rules.
     - describe the dish: the next item of `descriptions`, or DEFAULT_DESCRIPTION. An exception item is raised.
     - translate the recipe: the next item of `translations`, or {} (every line missing).
+    - judge the reply (spec 016): the next item of `judgments`, or DEFAULT_JUDGMENT.
     - `broken` (spec 015): call name -> how many tries of that call answer with broken JSON. When the
       value is an exception, every try raises it, like a provider that is down.
     `tries` keeps (name, model) of every call, so a test sees the retry and the fallback.
     """
 
     def __init__(self, *labels: dict, agent=(), estimates=None, replies=(), retries=(), descriptions=(), name="fake",
-                 translations=(), broken=None):
+                 translations=(), broken=None, judgments=()):
         self.labels = list(labels)
         self.agent_steps = list(agent)
         self.estimates = ESTIMATES if estimates is None else estimates
@@ -73,6 +77,8 @@ class FakeModel:
         self.translations = list(translations)
         self.translate_calls = []
         self.broken = dict(broken or {})
+        self.judgments = list(judgments)
+        self.judge_calls = []
         self.tries = []
         self._ids = count(1)
 
@@ -110,6 +116,11 @@ class FakeModel:
             if isinstance(item, Exception):
                 raise item
             return Answer(item, tokens=30, model=self.name, cost=0.00005)
+        if system.startswith("You judge one reply"):
+            self.judge_calls.append({"model": model, "temperature": temperature, "system": system,
+                                     "request": json.loads(messages[1]["content"])})
+            item = self.judgments.pop(0) if self.judgments else DEFAULT_JUDGMENT
+            return Answer(json.dumps(item, ensure_ascii=False), tokens=70, model=model or self.name, cost=0.00003)
         if system.startswith("You translate recipe lines"):
             self.retry_calls.append({"model": model, "request": json.loads(messages[1]["content"])})
             return Answer(json.dumps(self.retries.pop(0) if self.retries else {}), tokens=40, model=model)
@@ -126,11 +137,20 @@ class FakeModel:
         if self._broken(name):
             return ToolAnswer("not an answer", [], tokens=10, model=model or self.name)
         self.agent_calls.append([dict(m) for m in messages])
-        step = self.agent_steps.pop(0)
+        # With no scripted step, the agent keeps the first candidates that meet the rules, like a good
+        # first search (the agent chooses on every search turn, spec 009, Changes 2026-12-04).
+        step = self.agent_steps.pop(0) if self.agent_steps else _keep_the_first(messages)
         if isinstance(step, dict):
             return ToolAnswer(json.dumps(step), [], tokens=60, model=self.name)
         calls = [ToolCall(f"call_{next(self._ids)}", name, json.dumps(args)) for name, args in step]
         return ToolAnswer("", calls, tokens=60, model=self.name)
+
+
+def _keep_the_first(messages) -> dict:
+    opening = json.loads(messages[1]["content"])
+    count = opening["request"]["number of recipes to show"]
+    fit = [c["id"] for c in opening["candidates"] if c.get("meets the rules", True)]
+    return {"keep": fit[:count], "relax": []}
 
 
 class FakeTools:

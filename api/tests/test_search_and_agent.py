@@ -50,42 +50,45 @@ def test_a_named_dish_gets_no_prefer_words_so_the_title_lookup_still_works():
     assert tools.searches[0]["query"] == "chicken cacciatore"
 
 
-def test_with_no_rule_and_good_results_the_agent_does_not_run():
+def test_without_a_rule_the_search_brings_20_and_the_agent_chooses():
     result, model, tools = run({"kind": "new", "search_words": "chicken"})
-    assert tools.searches[0]["count"] == 3
-    assert result["good_enough"] is True and model.agent_calls == []
-    assert names(result) == ["load memory", "read the message", "search recipes", "estimate recipes", "write the reply", "save memory"]
+    assert tools.searches[0]["count"] == 20
+    assert len(model.agent_calls) == 1 and model.estimate_calls == [[4280, 121648, 384224]]
+    assert names(result) == ["load memory", "read the message", "search recipes", "recipe agent", "estimate recipes",
+                             "write the reply", "save memory"]
     assert all(c["estimate"] for c in result["cards"])
 
 
-def test_a_named_number_of_recipes_is_the_number_the_search_asks_for():
+def test_a_named_number_of_recipes_is_the_number_the_agent_keeps():
     result, _, tools = run({"kind": "new", "search_words": "chicken", "count": 2})
-    assert tools.searches[0]["count"] == 2 and len(result["cards"]) == 2
+    assert tools.searches[0]["count"] == 20 and len(result["cards"]) == 2
 
 
-def test_a_time_rule_asks_for_10_and_estimates_right_away():
+def test_a_time_rule_estimates_the_20_right_away_and_the_agent_sees_which_pass():
     # Under 60 minutes: 4280 (60), 121648 (45), 7 (25), and 8 (35) pass. 384224 (90) does not.
     label = {"kind": "new", "search_words": "chicken", "this_meal": meal(max_minutes=60)}
     result, model, tools = run(label)
-    assert tools.searches[0]["count"] == 10
+    assert tools.searches[0]["count"] == 20
     assert model.estimate_calls == [[4280, 121648, 384224, 7, 8]]
-    assert result["good_enough"] is True and model.agent_calls == []
+    opening = json.loads(model.agent_calls[0][1]["content"])
+    assert [c["meets the rules"] for c in opening["candidates"]] == [True, True, False, True, True]
+    assert opening["what the code noticed about the first search"] == ["nothing"]
     assert [c["id"] for c in result["cards"]] == [4280, 121648, 7]
     # The estimate node has nothing left to do, so it makes no new step.
-    assert names(result) == ["load memory", "read the message", "search recipes", "estimate recipes", "write the reply", "save memory"]
+    assert names(result) == ["load memory", "read the message", "search recipes", "estimate recipes", "recipe agent",
+                             "write the reply", "save memory"]
 
 
-def test_more_than_10_recipes_asked_means_a_bigger_search():
-    label = {"kind": "new", "search_words": "chicken", "count": 12, "this_meal": meal(max_minutes=60)}
-    _, _, tools = run(label, agent=[{"keep": []}])
-    assert tools.searches[0]["count"] == 12
+def test_a_search_brings_20_or_more_when_the_person_asks_for_more():
+    import agent
+
+    assert agent.search_size(3) == 20 and agent.search_size(25) == 25
 
 
-def test_quick_means_30_minutes_and_too_few_passing_recipes_start_the_agent():
+def test_quick_means_30_minutes_and_the_agent_is_told_too_few_recipes_pass():
     label = {"kind": "new", "search_words": "chicken", "this_meal": meal(flags=["quick"])}
     result, model, _ = run(label, agent=[{"keep": [7]}])
     assert result["limits"] == {"time": 30, "carbs": None}
-    assert result["good_enough"] is False
     assert result["reasons"] == ["only 1 recipes meet the rules, and 3 are needed"]
     assert len(model.agent_calls) == 1
     assert [c["id"] for c in result["cards"]] == [7]
@@ -105,6 +108,32 @@ def test_faster_must_beat_the_recipe_it_refers_to():
                        saved={i: ESTIMATES[i] for i in (4280, 121648, 384224)})
     assert result["limits"]["time"] == 44
     assert [c["id"] for c in result["cards"]] == [7, 8]
+
+
+def test_after_faster_the_fastest_recipe_comes_first_whatever_the_agent_order():
+    label = {"kind": "refine", "search_words": "chicken", "refers_to": [121648],
+             "this_meal": meal(flags=["faster"])}
+    # The agent keeps 8 (35 minutes) before 7 (25 minutes).
+    result, _, _ = run(label, shown=SHOWN, agent=[{"keep": [8, 7]}],
+                       saved={i: ESTIMATES[i] for i in (4280, 121648, 384224)})
+    assert result["newest_rules"] == ["time"]
+    assert [(c["position"], c["id"]) for c in result["cards"]] == [(1, 7), (2, 8)]
+
+
+def test_on_a_new_message_the_agent_order_stays():
+    label = {"kind": "new", "search_words": "chicken", "this_meal": meal(max_minutes=60)}
+    result, _, _ = run(label, agent=[{"keep": [121648, 7, 4280]}])
+    assert [c["id"] for c in result["cards"]] == [121648, 7, 4280]
+
+
+def test_the_order_by_the_newest_rule_keeps_ties_and_puts_no_estimate_last():
+    from rules import order_by_newest
+
+    a, b, c, d = ({"id": 1, "estimate": estimate(30, 9)}, {"id": 2, "estimate": None},
+                  {"id": 3, "estimate": estimate(20, 5)}, {"id": 4, "estimate": estimate(30, 1)})
+    assert [r["id"] for r in order_by_newest([a, b, c, d], ["time"])] == [3, 1, 4, 2]
+    assert [r["id"] for r in order_by_newest([a, b, c, d], ["carbs"])] == [4, 3, 1, 2]
+    assert order_by_newest([a, b], []) == [a, b]
 
 
 def test_a_recipe_with_no_estimate_never_passes_a_rule():
@@ -160,8 +189,8 @@ def test_the_agent_loop_is_a_graph_that_the_trace_can_draw():
     turn = {"session_id": "s", "message": "hi", "history": [], "shown": [], "latest_list": [], "always": {},
             "this_meal": {}, "steps": []}
     result = anyio.run(lambda: graph_for(model, tools).ainvoke(turn, config={"callbacks": [handler]}))
-    loop = [n for n in handler.names if n in ("recipe agent", "think", "use the tools", "choose")]
-    assert loop == ["recipe agent", "think", "use the tools", "think", "choose"]
+    loop = [n for n in handler.names if n in ("recipe agent", "use the tools", "choose")]
+    assert loop == ["recipe agent", "use the tools", "recipe agent", "choose"]
     # The orchestrator graph has a name, so Langfuse shows "orchestrator" and not "LangGraph".
     assert handler.names[0] == "orchestrator"
     assert [c["id"] for c in result["cards"]] == [7]

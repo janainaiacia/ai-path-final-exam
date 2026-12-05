@@ -46,6 +46,12 @@ Any model call can fail. The model can answer with broken JSON, it can take too 
 - A safe default never does something the person did not ask for. When the read call fails, the message becomes `other`. So a failure never starts a search or a pick by mistake.
 - Most of the speed comes from spec 009: the recipe agent runs only when it is needed. The rules in this step make the wait shorter, and they make it visible.
 
+## Changes
+
+### 2026-12-04 — the agent always runs
+
+The decision above says that most of the speed comes from spec 009, because the recipe agent runs only when it is needed. After I built this step, I changed spec 009 (Changes, 2026-12-04): the agent now chooses on every search turn, from 20 recipes. So a search turn has one or two more model calls. The rules in this step stay the same.
+
 ## Not in this step
 
 - No new features. This step only makes the existing steps safe and fast.

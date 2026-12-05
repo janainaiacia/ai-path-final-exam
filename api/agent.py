@@ -1,13 +1,13 @@
-"""Spec 009: the recipe agent. It runs only when the first search was not good enough.
+"""Spec 009: the recipe agent. It chooses the recipes of every search turn (spec 009, Changes 2026-12-04).
 
 The agent decides what needs judgment: are these recipes good enough, how to change the
 search words, and which time or nutrition rule to relax. The code keeps the safety rules:
 every search gets the avoid list and the must-haves, and every recipe the agent keeps is
 checked again against the rules it did not relax. The agent never writes the reply.
 
-The agent's loop is in the orchestrator graph (spec 009, Changes): "recipe agent" starts the work,
-"think" makes one model call with the tools, "use the tools" runs the calls the model asked for and
-goes back to "think", and "choose" keeps the recipes. So the trace on Langfuse draws the loop.
+The agent's loop is in the orchestrator graph (spec 009, Changes), like a ReAct agent: "recipe agent"
+makes one model call with the tools, "use the tools" runs the calls the model asked for and goes back
+to "recipe agent", and "choose" keeps the recipes. So the trace on Langfuse draws the loop.
 This file has what each of those nodes does. graph.py adds them to the graph.
 """
 
@@ -27,10 +27,9 @@ MAX_MODEL_CALLS = 6
 # Spec 015: the agent thinks again only when the message still has this long left after it, besides the
 # reply's time, for the estimates of the cards it chooses.
 AFTER_THE_AGENT_SECONDS = 5
-# With a time or nutrition rule, each search brings this many recipes, so some can pass the rule.
-RULE_SEARCH_SIZE = 10
-# Without a rule, a search still brings a few more than needed, so the agent has a choice.
-PLAIN_SEARCH_SIZE = 5
+# Every search brings this many recipes, or the number the person asked for when it is bigger. The agent
+# chooses the best of them (spec 009, Changes 2026-12-04).
+SEARCH_SIZE = 20
 
 
 @dataclass
@@ -61,8 +60,8 @@ class Result:
     finished: bool = False
 
 
-def search_size(count: int, limits: dict) -> int:
-    return max(RULE_SEARCH_SIZE if rules.active(limits) else PLAIN_SEARCH_SIZE, count)
+def search_size(count: int) -> int:
+    return max(SEARCH_SIZE, count)
 
 
 @dataclass
@@ -83,14 +82,14 @@ class Work:
 
 
 def begin(request: Request) -> Work:
-    """The "recipe agent" node: the candidates, and the first message to the model. No model call yet."""
+    """The start of the agent's work, the first time "recipe agent" runs: the candidates, and the first message."""
     pool = {c["id"]: dict(c) for c in request.candidates}
     return Work(request=request, pool=pool, messages=prompts.agent(_opening(request, pool)),
                 result=Result(chosen=[], relaxed=[]))
 
 
 async def think(model: ChatModel, work: Work) -> list[dict]:
-    """The "think" node: one model call with the three tools. Returns the new steps.
+    """The "recipe agent" node: one model call with the three tools. Returns the new steps.
 
     Spec 015: with the fallback rule. When every try failed, or the time of the message runs out,
     the agent stops, and "choose" uses the recipes it found so far.
@@ -134,7 +133,7 @@ async def use_the_tools(tools: RecipeTools, estimator: Estimator, work: Work) ->
 
 
 def wants_tools(work: Work) -> bool:
-    """After "think": the model asked for tools, so "use the tools" runs. Otherwise "choose"."""
+    """After "recipe agent": the model asked for tools, so "use the tools" runs. Otherwise "choose"."""
     return bool(work.calls)
 
 
@@ -189,7 +188,7 @@ async def _call_tool(call: ToolCall, tools, estimator, request: Request, pool: d
         # The code adds the prefers, the must-haves and the avoid list. The agent cannot remove an avoid.
         query = " ".join([words.strip(), *request.prefer])
         found = await tools.search(
-            query, search_size(request.count, request.limits), [*request.leave_out, *pool],
+            query, search_size(request.count), [*request.leave_out, *pool],
             must_have=request.must_have, avoid=request.avoid, title_lookup=False,
         )
         result.steps.append(step("agent: search recipes", "MCP tool", started))
@@ -243,7 +242,7 @@ def _opening(request: Request, pool: dict) -> dict:
         wanted["newest rule"] = request.newest or "none"
     return {
         "request": wanted,
-        "why the first search was not good enough": request.reasons,
+        "what the code noticed about the first search": request.reasons or ["nothing"],
         "candidates": [_view(c, request.limits) for c in pool.values()],
     }
 
