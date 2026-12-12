@@ -57,11 +57,12 @@ Answer only with a JSON object with these fields:
 DATA:
 {data}"""
 
-# What the reply call returns, besides the message, for each kind.
+# The fields the reply call can return: the field name, and what the model reads about it.
+# reply() writes the name in front of each line, so the model sees "message": the reply text.
 REPLY_FIELDS = {
-    "message": '"message": the reply text',
-    "quick_replies": '"quick_replies": 2 or 3 short things the person could say next, in {language_name}, such as "Something faster?" or "The second one"',
-    "titles": '"titles": the title of each suggestion in {language_name}, as {{"id": "title"}} with the id from DATA. Translate the dish name, keep a proper name as it is',
+    "message": "the reply text",
+    "quick_replies": '2 or 3 short things the person could say next, in {language_name}, such as "Something faster?" or "The second one"',
+    "titles": 'the title of each suggestion in {language_name}, as {{"id": "title"}} with the id from DATA. Translate the dish name, keep a proper name as it is',
 }
 
 LANGUAGE_NAMES = {"en": "English", "es": "Spanish", "pt": "Portuguese"}
@@ -69,7 +70,7 @@ LANGUAGE_NAMES = {"en": "English", "es": "Spanish", "pt": "Portuguese"}
 TASKS = {
     "new": "Introduce the suggestions in DATA in a few words. If DATA has no recipes, say that you found nothing close and ask the person to describe the meal in another way.",
     "refine": "Introduce the new suggestions in DATA in a few words. If DATA has no recipes, say that you found no more options.",
-    "compare": "Answer the question about the recipes in DATA with their estimates. Total minutes is the time until the dish is ready to eat. For prep or cooking time, use the prep and cook minutes; when a recipe has only the total, use the total and say that it is the total time. If a recipe has no estimate, say that its time and nutrition are not available. 'The first' or 'the second' is the 'position on screen' in DATA.",
+    "compare": "Answer the question about the recipes in DATA with their estimates. Total minutes is the time until the dish is ready to eat. For prep or cooking time, use the prep and cook minutes; when a recipe has only the total, use the total and say that it is the total time. If a recipe has no estimate, say that its time and nutrition are not available. 'The first' or 'the second' is the 'position on screen' in DATA. If the person asks which one is best, or which one to choose: when DATA has 'the person's rules', choose the recipe that fits them best and say why with one number from its estimate. When DATA has no rules, do not choose one: say in one sentence what each recipe is best at, such as the fastest or the one with the fewest carbs, and ask what matters most to them.",
     "confirm": "Say that the chosen recipe is shown below and wish the person a good meal. If DATA has no chosen recipe, nothing was picked: ask in one short question which of the options in DATA they want.",
     "other": "Answer in one sentence and bring the chat back to food, such as asking what they would like to eat.",
 }
@@ -106,7 +107,7 @@ def language_name(language: str) -> str:
 def reply(kind: str, history: list[dict], message: str, data: dict, language: str, fields: list[str]) -> list[dict]:
     """The reply call writes in the session language, not in the language of the last message (spec 010)."""
     name = language_name(language)
-    wanted = "\n".join("- " + REPLY_FIELDS[f].format(language_name=name) for f in fields)
+    wanted = "\n".join(f'- "{f}": ' + REPLY_FIELDS[f].format(language_name=name) for f in fields)
     system = REPLY.format(task=TASKS[kind], data=json.dumps(data, ensure_ascii=False, indent=1),
                           language=language, language_name=name, fields=wanted)
     earlier = [{"role": m["role"], "content": m["content"]} for m in history]

@@ -1,5 +1,7 @@
 """Spec 006: the graph takes the right path for each kind. The model is fake."""
 
+import json
+
 import anyio
 
 from fakes import FakeModel, FakeTools, graph_for
@@ -26,7 +28,7 @@ def step_names(result):
 def test_new_searches_with_the_english_words_and_shows_three_cards():
     label = {"kind": "new", "refers_to": [], "count": None, "search_words": "chicken cacciatore"}
     result, model, tools = run(label, message="Quiero un pollo cacciatore")
-    assert step_names(result) == ["load memory", "read the message", "search recipes", "recipe agent", "estimate recipes", "write the reply", "save memory"]
+    assert step_names(result) == ["load person's memory", "read the message", "search recipes", "recipe agent", "estimate recipes", "write the reply", "save memory"]
     assert [c["position"] for c in result["cards"]] == [1, 2, 3]
     assert tools.searches == [
         {"query": "chicken cacciatore", "count": 20, "leave_out_ids": [], "must_have": [], "avoid": [],
@@ -38,7 +40,7 @@ def test_refine_leaves_out_the_recipes_already_shown_and_uses_the_count():
     history = [{"role": "user", "content": "chicken cacciatore"}, {"role": "assistant", "content": "Here."}]
     label = {"kind": "refine", "refers_to": [], "count": 2, "search_words": "chicken cacciatore"}
     result, _, tools = run(label, "give me 2 more", SHOWN, history)
-    assert step_names(result) == ["load memory", "read the message", "search recipes", "recipe agent", "estimate recipes", "write the reply", "save memory"]
+    assert step_names(result) == ["load person's memory", "read the message", "search recipes", "recipe agent", "estimate recipes", "write the reply", "save memory"]
     assert tools.searches[0]["leave_out_ids"] == [4280, 121648, 384224]
     # The search brings 20, and the agent keeps the 2 asked for.
     assert tools.searches[0]["count"] == 20
@@ -48,7 +50,7 @@ def test_refine_leaves_out_the_recipes_already_shown_and_uses_the_count():
 
 def test_compare_does_not_search_or_call_a_tool():
     result, _, tools = run({"kind": "compare", "refers_to": [4280, 121648], "count": None}, "which is faster?", SHOWN)
-    assert step_names(result) == ["load memory", "read the message", "compare", "write the reply", "save memory"]
+    assert step_names(result) == ["load person's memory", "read the message", "compare", "write the reply", "save memory"]
     assert [r["id"] for r in result["compared"]] == [4280, 121648]
     assert tools.searches == [] and tools.gets == []
 
@@ -58,16 +60,36 @@ def test_compare_without_refers_to_uses_the_whole_latest_list():
     assert [r["id"] for r in result["compared"]] == [4280, 121648, 384224]
 
 
+def reply_data(model):
+    return json.loads(model.calls[-1]["messages"][0]["content"].split("DATA:\n", 1)[1])
+
+
+def test_compare_sends_the_persons_rules_so_the_reply_knows_what_best_means():
+    always = {"avoid": ["peanuts"], "diets": ["vegetarian"], "prefer": ["spicy"]}
+    this_meal = {"max_carbs_g": 20, "flags": ["low_carb"]}
+    _, model, _ = run({"kind": "compare", "refers_to": [], "count": None}, "which one is best?", SHOWN,
+                      always=always, this_meal=this_meal)
+    assert reply_data(model)["the person's rules"] == [
+        "No peanuts", "Vegetarian", "Prefer spicy", "Low carb · max 20 g carbs"]
+
+
+def test_compare_without_rules_sends_no_rules():
+    _, model, _ = run({"kind": "compare", "refers_to": [], "count": None}, "which one is best?", SHOWN)
+    data = reply_data(model)
+    assert "the person's rules" not in data
+    assert [r["position on screen"] for r in data["recipes"]] == [1, 2, 3]
+
+
 def test_confirm_opens_the_recipe_and_does_not_search():
     result, _, tools = run({"kind": "confirm", "refers_to": [121648], "count": None}, "the second one", SHOWN)
-    assert step_names(result) == ["load memory", "read the message", "get recipes", "estimate recipes", "describe the dish", "make the picture", "write the reply", "save memory"]
+    assert step_names(result) == ["load person's memory", "read the message", "get recipes", "estimate recipes", "describe the dish", "make the picture", "write the reply", "save memory"]
     assert result["recipe"]["notes"] == ["Can also use thighs."]
     assert tools.searches == [] and tools.gets == [[121648]]
 
 
 def test_other_goes_straight_to_the_reply():
     result, _, tools = run({"kind": "other", "refers_to": [], "count": None}, "what's the weather?")
-    assert step_names(result) == ["load memory", "read the message", "write the reply", "save memory"]
+    assert step_names(result) == ["load person's memory", "read the message", "write the reply", "save memory"]
     assert tools.searches == [] and tools.gets == []
 
 

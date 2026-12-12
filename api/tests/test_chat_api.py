@@ -50,7 +50,7 @@ def test_new_returns_cards_and_saves_what_was_shown(client_for):
     assert body["kind"] == "new"
     assert [c["title"] for c in body["cards"]] == ["Chicken Cacciatore", "Simple Chicken Cacciatore", "Carl'S Chicken Cacciatore"]
     assert body["recipe"] is None
-    assert [s["name"] for s in body["steps"]] == ["load memory", "read the message", "search recipes", "recipe agent", "estimate recipes", "write the reply", "save memory"]
+    assert [s["name"] for s in body["steps"]] == ["load person's memory", "read the message", "search recipes", "recipe agent", "estimate recipes", "write the reply", "save memory"]
 
     messages = client.get(f"/sessions/{session}/messages").json()
     assert [m["role"] for m in messages] == ["user", "assistant"]

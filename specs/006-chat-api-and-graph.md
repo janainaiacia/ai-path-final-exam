@@ -67,6 +67,10 @@ Before this change, the chat model was `deepseek/deepseek-v4.1-flash-1017`, and 
 
 For the fallback, I chose `google/gemini-3.1-flash-lite`. It is newer and better than 2.5 Flash Lite. It costs more, but the fallback runs only when DeepSeek fails, so the cost is small.
 
+### 2026-12-11 — "which one is best?" uses the person's rules
+
+Before this change, the compare step sent only the recipes and their estimates to the reply. When the person asked "which one is best?", the reply model chose by itself, with no rule, and it did not see the rules of this meal, such as "low carb". Now the compare step also sends the person's rules in short words: the rules for always (spec 012) and the rules of this meal. The reply chooses the recipe that fits them best and says why with one number from its estimate. When there are no rules, it does not choose: it says what each recipe is best at and asks what matters most. Code still does not choose a winner, because "best" has no single right answer. The compare step still calls no tool.
+
 ## Not in this step
 
 - No full read-the-message call, no full search, and no recipe agent.

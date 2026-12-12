@@ -245,8 +245,8 @@ describe("the app", () => {
     fireEvent.click(screen.getByLabelText("Send message"));
     await waitFor(() => expect(stream).toBeTruthy());
 
-    // "load memory" is not shown. After "read the message", the language is known.
-    send({ type: "step", node: "load memory", language: null });
+    // "load person's memory" is not shown. After "read the message", the language is known.
+    send({ type: "step", node: "load person's memory", language: null });
     send({ type: "step", node: "read the message", language: "es" });
     send({ type: "step", node: "search", language: "es" });
     const steps = await screen.findByLabelText("Steps so far");

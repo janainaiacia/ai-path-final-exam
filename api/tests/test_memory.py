@@ -53,7 +53,7 @@ def test_a_fact_for_always_is_saved_and_a_rule_of_this_meal_is_not():
     # The two new facts are marked as learned on this turn. The language is not a badge.
     learned = {f["id"]: f["value"] for f in memory.facts if f["id"] in result["learned"]}
     assert sorted(learned.values()) == ["peanuts", "spicy"]
-    assert [s["name"] for s in result["steps"]][0] == "load memory"
+    assert [s["name"] for s in result["steps"]][0] == "load person's memory"
     assert [s["name"] for s in result["steps"]][-1] == "save memory"
 
 

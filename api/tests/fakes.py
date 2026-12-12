@@ -208,7 +208,7 @@ def graph_for(model, tools, saved: dict | None = None, translations=None, memory
     """The graph with the estimate, translation, memory, and picture tables in memory. `saved` holds estimate rows that already exist.
 
     A test turn can start with "always": those rules are put in long-term memory first, as if an
-    earlier chat had saved them, because "load memory" reads the rules for always from there (spec 012).
+    earlier chat had saved them, because "load person's memory" reads the rules for always from there (spec 012).
     """
     from estimates import Estimator, MemoryEstimates
     from graph import build_graph
