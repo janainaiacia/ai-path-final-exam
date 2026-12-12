@@ -1,6 +1,6 @@
 """Spec 006: the orchestrator, a LangGraph graph. One run is one turn.
 
-load memory --> read the message --kind--> search (new, refine) --> recipe agent <-> use the tools, then choose --> estimate --> reply --> save memory
+load person's memory --> read the message --kind--> search (new, refine) --> recipe agent <-> use the tools, then choose --> estimate --> reply --> save memory
                                            compare               ------------------------------> reply
                                            open recipe (confirm) --> make the picture + translate -->
                                            (other) ---------------------------------------------->
@@ -107,7 +107,7 @@ class Turn(TypedDict, total=False):
     picture: str | None
     # Spec 015: True when every try of the read call failed. Then the message is "other".
     read_failed: bool
-    # Spec 012: long-term memory. "load memory" fills these from the semantic and episodic tables.
+    # Spec 012: long-term memory. "load person's memory" fills these from the semantic and episodic tables.
     saved_facts: list[dict]
     # The last picked dishes, newest first: {"recipe_id", "title", "picked_at"}.
     picks: list[dict]
@@ -129,7 +129,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             "saved_facts": saved["facts"],
             "always": mem.always_from(saved["facts"]),
             "picks": saved["picks"],
-            "steps": [_step("load memory", "function", started)],
+            "steps": [_step("load person's memory", "function", started)],
         }
 
     async def save_memory(turn: Turn) -> dict:
@@ -398,10 +398,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         data = {
             "new": lambda: _search_data(turn),
             "refine": lambda: _search_data(turn),
-            "compare": lambda: {"recipes": [
-                {"position on screen": _position(turn, c["id"]), **_with_estimate(c["title"], c.get("estimate"), full=True)}
-                for c in turn.get("compared", [])
-            ]},
+            "compare": lambda: _compare_data(turn),
             "confirm": lambda: {
                 "chosen recipe": recipe["title"] if recipe else None,
                 "options": turn.get("options", []),
@@ -447,7 +444,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
         return out
 
     graph = StateGraph(Turn)
-    graph.add_node("load memory", load_memory)
+    graph.add_node("load person's memory", load_memory)
     graph.add_node("read the message", read_message)
     graph.add_node("search", search)
     graph.add_node("recipe agent", recipe_agent)
@@ -460,8 +457,8 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
     graph.add_node("translate the recipe", translate_recipe)
     graph.add_node("reply", reply)
     graph.add_node("save memory", save_memory)
-    graph.add_edge(START, "load memory")
-    graph.add_edge("load memory", "read the message")
+    graph.add_edge(START, "load person's memory")
+    graph.add_edge("load person's memory", "read the message")
     # The routers have names, so the trace on Langfuse shows "route by kind", not "<lambda>" (spec 014).
     graph.add_conditional_edges(
         "read the message",
@@ -621,6 +618,18 @@ def _search_data(turn: Turn) -> dict:
     cards = turn.get("cards", [])
     if cards and not any(c.get("close") for c in cards):
         data["not in the collection"] = True
+    return data
+
+
+def _compare_data(turn: Turn) -> dict:
+    data = {"recipes": [
+        {"position on screen": _position(turn, c["id"]), **_with_estimate(c["title"], c.get("estimate"), full=True)}
+        for c in turn.get("compared", [])
+    ]}
+    # "Which one is best?" has no single right answer. The person's rules say what "best" means for them.
+    said = rules.describe_always(turn.get("always", {})) + rules.describe_meal(turn.get("this_meal", {}))
+    if said:
+        data["the person's rules"] = said
     return data
 
 

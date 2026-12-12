@@ -11,8 +11,14 @@ GROUPS: dict[str, list[str]] = {
         "beef", "pork", "bacon", "ham", "sausage", "lamb", "veal", "mutton", "venison", "rabbit",
         "steak", "prosciutto", "salami", "pepperoni", "chorizo", "pastrami", "bologna", "frankfurter",
         "hot dog", "hamburger", "meatball", "lard", "gelatin",
+        # Added after the regression run (spec 017): game meats and cured meats the list missed.
+        "bison", "elk", "boar", "moose", "pancetta", "guanciale", "mortadella", "brisket", "oxtail", "jerky",
     ],
-    "poultry": ["chicken", "turkey", "duck", "goose", "quail", "cornish hen"],
+    "poultry": [
+        "chicken", "turkey", "duck", "goose", "quail", "cornish hen",
+        # Added after the regression run (spec 017): a vegetarian got "Pheasant Nuggets".
+        "pheasant", "partridge", "grouse", "guinea fowl", "squab", "ostrich",
+    ],
     "fish": [
         "fish", "salmon", "tuna", "cod", "tilapia", "trout", "halibut", "haddock", "anchovy", "sardine",
         "mackerel", "catfish", "bass", "snapper", "swordfish", "herring", "pollock", "flounder", "roe",

@@ -55,7 +55,7 @@ const EN = {
     "judge: reads well": "Reads well",
   } as Record<string, string>,
   // Spec 015: the steps the screen shows while a message runs, by node of the graph. The recipe agent and
-  // its tools share one name. A node that is not here, such as "load memory", is not shown.
+  // its tools share one name. A node that is not here, such as "load person's memory", is not shown.
   stepNames: {
     "read the message": "Reading your message",
     search: "Searching recipes",

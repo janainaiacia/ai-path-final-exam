@@ -29,7 +29,7 @@ def seen(id, name, start_ms, end_ms, parent=None, type="SPAN", tokens=0, cost=0.
 ONE_TURN = [
     seen("turn", "turn", 0, 4000, parent="not-in-langfuse"),
     seen("graph", "LangGraph", 5, 3990, parent="turn"),
-    seen("n1", "load memory", 10, 30, parent="graph"),
+    seen("n1", "load person's memory", 10, 30, parent="graph"),
     seen("n2", "read the message", 30, 900, parent="graph"),
     seen("g1", "read the message", 40, 890, parent="n2", type="GENERATION", tokens=700, cost=0.0001, model="deepseek"),
     seen("n3", "search", 900, 1500, parent="graph"),
@@ -48,7 +48,7 @@ ONE_TURN = [
 def test_the_steps_are_in_order_with_their_depth_and_start():
     found = steps(ONE_TURN)
     assert [(s["name"], s["kind"], s["depth"]) for s in found] == [
-        ("load memory", "function", 0),
+        ("load person's memory", "function", 0),
         # A node with one model call of the same name is one step.
         ("read the message", "model call", 0),
         ("search", "function", 0),
@@ -158,7 +158,7 @@ def test_each_message_is_one_trace_with_the_session_id_and_the_reply_row_keeps_i
     assert [(m["role"], m["trace_id"]) for m in messages] == [("user", None), ("assistant", TRACE)]
     # The graph calls the handler for each node. The API sends the last steps when it stops.
     names = tracing.handlers[0].names
-    assert all(n in names for n in ["load memory", "read the message", "search", "reply", "save memory"])
+    assert all(n in names for n in ["load person's memory", "read the message", "search", "reply", "save memory"])
     assert tracing.closed
 
 

@@ -291,6 +291,13 @@ def prefer_words(always: dict, this_meal: dict) -> list[str]:
     return words(clean_always(always)["prefer"] + clean_this_meal(this_meal)["prefer"])
 
 
+def describe_always(always: dict) -> list[str]:
+    """The rules for always in short words, like describe_meal, so a compare reply knows what "best" means."""
+    always = clean_always(always)
+    out = [f"No {w}" for w in always["avoid"]] + list(always["diets"]) + [f"Prefer {w}" for w in always["prefer"]]
+    return [text[0].upper() + text[1:] for text in out]
+
+
 def describe_meal(this_meal: dict) -> list[str]:
     """The rules of this meal in short words, for the Context part of Insights (spec 012).
 

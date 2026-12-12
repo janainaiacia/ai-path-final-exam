@@ -66,7 +66,7 @@ def test_shrink_makes_a_webp_of_at_most_512_and_keeps_the_shape():
 
 def test_the_first_pick_makes_the_picture_and_saves_it():
     result, images, table, _ = run(CONFIRM)
-    assert names(result) == ["load memory", "read the message", "get recipes", "estimate recipes", "describe the dish",
+    assert names(result) == ["load person's memory", "read the message", "get recipes", "estimate recipes", "describe the dish",
                              "make the picture", "write the reply", "save memory"]
     describe, make = result["steps"][4], result["steps"][5]
     assert describe["kind"] == "model call" and describe["model"] == "fake" and describe["tokens"] == 30

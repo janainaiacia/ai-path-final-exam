@@ -20,6 +20,7 @@ These specs build TastyAI step by step. I build them in this order. Each spec is
 | 014 | Traces | |
 | 015 | When things fail, and speed | |
 | 016 | Checks | |
+| 017 | The regression run | |
 
 ## How to read a spec
 
