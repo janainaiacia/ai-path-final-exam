@@ -18,13 +18,22 @@ Everything runs with Docker Compose.
 | Langfuse | The traces and the scores of every message. I use the Langfuse website. |
 
 ```mermaid
-flowchart LR
-    screen[React app] -->|/api| api[Chat API<br>FastAPI + LangGraph]
+flowchart TB
+    screen[React app] -->|/api| api
+    subgraph api[Chat API · FastAPI]
+        direction TB
+        subgraph orch[Orchestrator · LangGraph graph]
+            direction LR
+            memory[load and save<br>person's memory] ~~~ read[read the message] ~~~ agent[search and<br>recipe agent] ~~~ work[compare, estimate,<br>picture, translate] ~~~ reply[reply]
+        end
+        checks[checks and judge,<br>after the reply]
+        orch ~~~ checks
+    end
     api -->|MCP tools| mcp[MCP server]
-    mcp --> db[(Postgres + pgvector)]
-    api --> db
     api -->|models| or[OpenRouter]
     api -->|traces and scores| lf[Langfuse]
+    api -->|chats, memory, estimates,<br>translations, pictures| db[(Postgres + pgvector)]
+    mcp --> db
     mcp -->|traces| lf
     loader[Loader] --> db
 ```
