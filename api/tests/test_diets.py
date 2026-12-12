@@ -23,6 +23,15 @@ def test_a_vegetarian_never_gets_bacon_chicken_broth_or_shrimp():
     assert shown_to(vegetarian, "2 c. cooked rice", "1 onion")
 
 
+def test_a_vegetarian_never_gets_game_birds_or_game_meat():
+    # The regression run (spec 017) showed "Pheasant Nuggets" to a vegetarian.
+    vegetarian = {"diet": "vegetarian"}
+    assert not shown_to(vegetarian, "2 pheasants, cut in pieces")
+    assert not shown_to(vegetarian, "1 lb. ground bison")
+    assert not shown_to(vegetarian, "4 oz. pancetta, diced")
+    assert shown_to(vegetarian, "4 oz. goat cheese", "1 c. mushrooms")
+
+
 def test_a_vegan_never_gets_cheese_or_egg():
     vegan = {"diet": "vegan"}
     assert not shown_to(vegan, "1 c. grated cheddar cheese")
