@@ -54,6 +54,12 @@ This spec covers the cleaner script, and one new column for the notes. The clean
 
 - The cleaner does not extract time, carbs, or calories into separate columns. Those values stay in the steps. Removing a phrase from the steps would often require guessing, and most recipes do not include their cooking time or carb information in this dataset.
 
+## Changes
+
+### 2026-12-14 — a line with no letter is not a step
+
+In a test chat, a picked recipe showed "1." and "2." as steps. The dataset split some recipes into sentences, so the numbers of the old paragraphs became lines of their own. About 3,200 recipes had lines like "1.", ").", ".", "!", or "*". Now the cleaner drops every line with no letter, in the steps and in the notes. A new load gets clean recipes from the start. I cleaned my own database once, by hand, with the same rule in SQL, and deleted the saved translations of those recipes, because a translation keeps the lines by number. The embeddings stay as they are: a few "1." pieces do not change the meaning of a recipe.
+
 ## Not in this step
 
 - No reading of the entire dataset, database inserts, or embeddings. That comes in the next step.
