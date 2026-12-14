@@ -42,6 +42,11 @@ _SUGGESTION_RE = re.compile(
 )
 
 
+# A line with no letter, such as "1.", ").", or "!", tells nothing about how to cook. The dataset
+# split some recipes into sentences, so the numbers of the old paragraphs became lines of their own.
+_HAS_LETTER_RE = re.compile(r"[A-Za-z]")
+
+
 @dataclass(frozen=True)
 class CleanRecipe:
     id: int
@@ -87,12 +92,14 @@ def split_steps_and_notes(directions: list[str]) -> tuple[list[str], list[str]]:
     """Split the directions into steps (how to cook) and notes (suggestions).
 
     A label alone, such as "Variation:" or "NOTES :", is not kept. It means
-    that every line after it is a note too.
+    that every line after it is a note too. A line with no letter, such as "2.", is not kept.
     """
     steps: list[str] = []
     notes: list[str] = []
     in_notes = False
     for line in directions:
+        if not _HAS_LETTER_RE.search(line):
+            continue
         label = _LABEL_RE.match(line)
         if label:
             text = line[label.end():].strip()

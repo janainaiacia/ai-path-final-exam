@@ -116,3 +116,11 @@ def test_a_step_that_starts_with_tip_as_a_verb_stays_a_step():
 def test_one_line_recipe_that_explains_what_to_do_is_kept():
     assert clean_row(row(directions='["Mix and bake for 1 hour at 350\\u00b0."]')) is not None
     assert clean_row(row(directions='["Mix vanilla wafer crumbs with butter."]')) is not None
+
+
+def test_a_line_with_no_letter_is_not_a_step():
+    # A real Recipes1M row: the dataset split numbered paragraphs into sentences, so "1." became a step.
+    recipe = clean_row(row(directions='["1.", "In a nonstick pan, heat oil of choice.", "Add in zucchini spirals.", '
+                                      '"2.", "Remove zucchini from pan, leaving heat on.", ").", "!"]'))
+    assert recipe.steps == ["In a nonstick pan, heat oil of choice.", "Add in zucchini spirals.",
+                            "Remove zucchini from pan, leaving heat on."]

@@ -111,7 +111,10 @@ def reply(kind: str, history: list[dict], message: str, data: dict, language: st
     system = REPLY.format(task=TASKS[kind], data=json.dumps(data, ensure_ascii=False, indent=1),
                           language=language, language_name=name, fields=wanted)
     earlier = [{"role": m["role"], "content": m["content"]} for m in history]
-    return [{"role": "system", "content": system}, *earlier, {"role": "user", "content": message}]
+    # The language again, at the end: after a switch, the earlier replies are all in the old language,
+    # and a model follows them more than the system prompt at the top.
+    last = f"{message}\n\n(Write the reply in {name}.)"
+    return [{"role": "system", "content": system}, *earlier, {"role": "user", "content": last}]
 
 
 TRANSLATE = """You translate one recipe from English into {language_name} ({language}), for a person who will cook it.

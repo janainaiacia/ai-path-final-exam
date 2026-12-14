@@ -59,6 +59,13 @@ The exam asks the assistant to find the language of the first message by itself,
 
 Before this change, on a `confirm` turn the reply call wrote the short message and the whole recipe in the person's language, in one call. Spec 015 runs the translation and the picture at the same time, so now the translation is its own call, in its own node: "translate the recipe". The reply call writes only the short message. The rest did not change: the numbered lines, the check of each line, the other model for a missing line, and the saved row. The new call has no reasoning, like the estimate. In the exam conversation it took about 2 seconds. Before, the reply call with the recipe took about 12 seconds.
 
+### 2026-12-14 — the reply is checked for its language before it is sent
+
+In a Portuguese chat, I wrote one message in English. The session language changed to English, as it should, and the prompt said "in English". But the reply model saw four earlier replies in Portuguese, and it wrote Portuguese again. The language check of spec 016 found it (score 0), but only after the reply was on the screen. Two changes:
+
+- The reply prompt repeats the language at the end, next to the person's message: "(Write the reply in English.)". The model follows what is near the end more than the top of the prompt.
+- Before the reply is sent, lingua checks its language, with the same rule as the language check: the recipe titles are taken out, the reply needs at least 4 words, and lingua must be at least 0.9 sure. A reply in another language is a broken answer, so the call tries again, like any broken answer (spec 015).
+
 ## Not in this step
 
 - No picture. That comes in a later step.

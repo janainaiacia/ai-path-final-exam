@@ -427,7 +427,7 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             lambda chosen, timeout: model.complete(
                 prompts.reply(kind, history, turn["message"], data, language, fields), temperature=0.5, json=True,
                 model=chosen, timeout=timeout, name="write the reply"),
-            lambda answer: (parsed(ReplyAnswer)(answer), _json(answer.text))[1],
+            lambda answer: _reply_in(language, _titles(turn, cards, recipe), (parsed(ReplyAnswer)(answer), _json(answer.text))[1]),
             # The reply is the last call: it can use all the time that is left.
             keep=0,
         )
@@ -676,6 +676,25 @@ def _with_estimate(title: str, estimate: dict | None, full: bool = False) -> dic
         else:
             numbers["prep and cook minutes"] = "not split, only the total"
     return {"title": title, "estimate": numbers}
+
+
+def _titles(turn: Turn, cards: list[dict], recipe: dict | None) -> list[str]:
+    """Every recipe title the reply can name: the cards, the shown recipes, and the picked recipe in English."""
+    titles = [c["title"] for c in cards] + [r["title"] for r in turn.get("shown", [])]
+    if recipe:
+        titles += [recipe["title"], (turn.get("recipe") or {}).get("title", "")]
+    return [t for t in titles if t]
+
+
+def _reply_in(language: str, titles: list[str], raw: dict) -> dict:
+    """The reply must be in the chat language. After a switch, the earlier replies are all in the old
+    language, and a model can follow them. lingua checks it before the reply is sent, with the same rule
+    as the language check after the reply (spec 016). A reply in another language is a broken answer:
+    the call tries again, like any broken answer (spec 015)."""
+    found = lang.other_language(str(raw.get("message", "")), language, titles)
+    if found:
+        raise ValueError(f"the reply is in {found}, but the chat is in {language}")
+    return raw
 
 
 def _json(text: str) -> dict:
