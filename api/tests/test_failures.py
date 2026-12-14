@@ -50,6 +50,18 @@ def test_an_answer_that_does_not_fit_the_schema_is_a_broken_answer():
     assert models_of(model, READ) == [None, None] and result["kind"] == "new"
 
 
+def test_a_confirm_without_refers_to_is_a_broken_answer():
+    # "i want the option 2": the model said confirm, but left out which recipe. The code cannot guess it.
+    assert "refers_to" in ReadAnswer.model_json_schema()["required"]
+    with pytest.raises(ValueError):
+        ReadAnswer.model_validate_json('{"kind": "confirm", "language": "en"}')
+    assert ReadAnswer.model_validate_json('{"kind": "confirm", "refers_to": []}').refers_to == []
+    result, model, tools, _ = run({"kind": "confirm", "language": "en"}, {"kind": "confirm", "refers_to": [121648]},
+                                  shown=SHOWN)
+    assert models_of(model, READ) == [None, None]
+    assert result["recipe"]["id"] == 121648 and tools.gets == [[121648]]
+
+
 def test_when_every_try_of_the_read_fails_the_message_is_other_and_nothing_runs():
     for broken in (3, RuntimeError("the provider is down")):
         result, model, tools, _ = run(language="es", this_meal={"avoid": ["mushrooms"]}, broken={READ: broken})

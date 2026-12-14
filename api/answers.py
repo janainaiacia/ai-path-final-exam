@@ -8,11 +8,17 @@ before: an unknown diet, an impossible number, or an id the chat never showed is
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ReadAnswer(BaseModel):
-    """The read-the-message call (spec 007). kind must be one of the five kinds."""
+    """The read-the-message call (spec 007). kind must be one of the five kinds.
+
+    The schema sent to the model asks for refers_to every time. A confirm without refers_to is a
+    broken answer: the code cannot know which recipe to open, so the call tries again.
+    """
+
+    model_config = ConfigDict(json_schema_extra=lambda schema: schema.update(required=["kind", "refers_to"]))
 
     language: str = ""
     asked_language: str = ""
@@ -23,6 +29,13 @@ class ReadAnswer(BaseModel):
     count: Any = None
     always: dict[str, Any] = Field(default_factory=dict)
     this_meal: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def a_confirm_says_which_recipe(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("kind") == "confirm" and "refers_to" not in data:
+            raise ValueError("a confirm without refers_to")
+        return data
 
 
 class EstimateItem(BaseModel):
