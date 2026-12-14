@@ -8,6 +8,7 @@ Spec 015: every call follows the same rule when it fails (with_fallback), and on
 most TURN_SECONDS in total (time_limit).
 """
 
+import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -207,7 +208,13 @@ async def with_fallback(
             break
         tried.tries += 1
         try:
-            answer = await call(model, left)
+            # The client's timeout is only the longest wait between two pieces of data, and OpenRouter
+            # sends small "still working" pieces, so a call could run for minutes. wait_for is a real
+            # deadline: the call is stopped when the time is over.
+            answer = await (call(model, left) if left is None else asyncio.wait_for(call(model, left), left))
+        except TimeoutError:
+            log.warning("%s: try %d took more than %.0f seconds and was stopped", name, tried.tries, left)
+            continue
         except Exception as error:
             log.warning("%s: try %d failed: %s", name, tried.tries, error)
             continue

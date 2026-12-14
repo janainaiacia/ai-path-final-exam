@@ -56,6 +56,10 @@ The decision above says that most of the speed comes from spec 009, because the 
 
 In a new chat, I wrote in Portuguese, and the screen said "TastyAI is thinking…" in English for a few seconds. Later, in a Portuguese chat, I wrote in English, and the screen said "TastyAI está pensando…". Both have the same cause: before "read the message" finishes, the screen used the old chat language, or English. But the person can switch language in any message, so the language of this message is known only after "read the message". Now the steps before it carry no language, and the screen shows only three dots, with no words. After "read the message", it shows "thinking…" and the steps in the right language. I did not use lingua to guess the language early: a guess can still be wrong, and the dots are only on screen for one or two seconds.
 
+### 2026-12-14 — the time limit is a real deadline
+
+The regression (spec 017) failed on one message: the compare message of the exam case timed out after 3 minutes. In the API log, "read the message" took about 7 minutes, and then its JSON was broken. So the 2-minute limit did not work. The cause: each call gave the time that is left to the OpenAI client as its timeout. But that timeout is only the longest wait between two pieces of data, not the time of the whole call. And while the model works, OpenRouter sends small "still working" pieces, so the wait never runs out. Now every try is also stopped by the code when the time that is left is over (Python's `asyncio.wait_for`, like a `CancellationToken` with a deadline in .NET). Then the safe default of that call is used, as before. The picture already worked like this. A call that ends in time does not change. The judge has its own time limit, so it gets the same deadline. A call outside any time limit still has no deadline, as before.
+
 ## Not in this step
 
 - No new features. This step only makes the existing steps safe and fast.

@@ -1,6 +1,7 @@
 """Spec 015: when a call fails. The model is fake: it can answer with broken JSON, or fail like a provider that is down."""
 
 import json
+import time
 from contextlib import contextmanager
 
 import anyio
@@ -12,7 +13,7 @@ import agent
 from answers import ReadAnswer
 from chat_api import create_app
 from fakes import RECIPES, FakeImages, FakeModel, FakeTools, graph_for
-from llm import FALLBACK, OpenRouterChat, time_limit
+from llm import FALLBACK, OpenRouterChat, time_limit, with_fallback
 from pictures import MemoryPictures
 from translate import MemoryTranslations
 
@@ -124,6 +125,36 @@ def test_with_no_time_left_no_model_is_called_and_the_reply_is_fixed():
             "always": {}, "this_meal": {}, "language": "en", "steps": []}
     result = anyio.run(scenario)
     assert model.tries == [] and result["reply"] == "Can you say it in another way?"
+
+
+def test_a_call_that_hangs_is_stopped_when_the_time_of_the_message_is_over():
+    # OpenRouter keeps sending "still working" pieces, so the client's own timeout never ends the call.
+    async def hangs(model, timeout):
+        await anyio.sleep(600)
+
+    async def scenario():
+        with time_limit(3):
+            started = time.monotonic()
+            tried = await with_fallback(READ, hangs, lambda answer: answer, keep=0)
+            return tried, time.monotonic() - started
+
+    tried, seconds = anyio.run(scenario)
+    assert tried.failed and tried.tries == 1 and seconds < 5
+
+
+def test_a_call_that_ends_in_time_is_not_changed_by_the_deadline():
+    async def answers(model, timeout):
+        await anyio.sleep(0.1)
+        return "ok"
+
+    async def scenario():
+        with time_limit(30):
+            return await with_fallback(READ, answers, lambda answer: answer, keep=0)
+
+    tried = anyio.run(scenario)
+    assert tried.value == "ok" and tried.tries == 1
+    # With no time limit (the judge and the loader have their own), there is no deadline at all.
+    assert anyio.run(with_fallback, READ, answers, lambda answer: answer).value == "ok"
 
 
 CONFIRM = {"kind": "confirm", "refers_to": [121648], "language": "es"}
