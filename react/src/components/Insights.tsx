@@ -32,11 +32,9 @@ interface Props {
  * Spec 012: Memory has two parts. "This chat" is Context: it changes with the open chat.
  * "Long-term" is the same in every chat: semantic facts, picked dishes, and the rules in the code.
  */
-// On a narrow screen, Insights covers the chat, so it starts closed there.
-const startsOpen = () => typeof window.matchMedia !== "function" || window.matchMedia("(min-width: 901px)").matches;
-
 export function Insights({ sessionId, context, memory, learned, onRemove, onClear, lastReply }: Props) {
-  const [open, setOpen] = useState(startsOpen);
+  // Insights is a view for the developer, so it starts closed. The person opens it with the Insights button.
+  const [open, setOpen] = useState(false);
   const facts = memory?.facts ?? [];
   const of = (kind: Fact["kind"]) => facts.filter((f) => f.kind === kind);
   const language = of("language")[0]?.value ?? null;

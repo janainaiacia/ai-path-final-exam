@@ -52,6 +52,10 @@ Any model call can fail. The model can answer with broken JSON, it can take too 
 
 The decision above says that most of the speed comes from spec 009, because the recipe agent runs only when it is needed. After I built this step, I changed spec 009 (Changes, 2026-12-04): the agent now chooses on every search turn, from 20 recipes. So a search turn has one or two more model calls. The rules in this step stay the same.
 
+### 2026-12-14 — no words before the language of the message is known
+
+In a new chat, I wrote in Portuguese, and the screen said "TastyAI is thinking…" in English for a few seconds. Later, in a Portuguese chat, I wrote in English, and the screen said "TastyAI está pensando…". Both have the same cause: before "read the message" finishes, the screen used the old chat language, or English. But the person can switch language in any message, so the language of this message is known only after "read the message". Now the steps before it carry no language, and the screen shows only three dots, with no words. After "read the message", it shows "thinking…" and the steps in the right language. I did not use lingua to guess the language early: a guess can still be wrong, and the dots are only on screen for one or two seconds.
+
 ## Not in this step
 
 - No new features. This step only makes the existing steps safe and fast.

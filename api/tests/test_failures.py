@@ -265,6 +265,18 @@ def test_the_stream_sends_each_step_when_it_finishes_then_the_reply(client_for):
     assert [m["role"] for m in client.get(f"/sessions/{session}/messages").json()] == ["user", "assistant"]
 
 
+def test_a_message_in_another_language_has_no_language_before_it_is_read(client_for):
+    # The chat is in Spanish, and the person writes in English. Until "read the message", the screen
+    # cannot know the language of this message, so the first step has none, not the old "es".
+    client, _ = client_for(NEW, {"kind": "compare", "language": "en"})
+    session = client.post("/sessions").json()["id"]
+    client.post("/chat", json={"session_id": session, "message": "pollo"})
+    message = "How does the prep time of the first one compare to the second?"
+    with client.stream("POST", "/chat/stream", json={"session_id": session, "message": message}) as response:
+        steps = [e for line in response.iter_lines() if line and (e := json.loads(line))["type"] == "step"]
+    assert [s["language"] for s in steps[:2]] == [None, "en"]
+
+
 def test_the_stream_of_a_chat_that_does_not_exist_is_404(client_for):
     client, _ = client_for(NEW)
     response = client.post("/chat/stream", json={"session_id": "00000000-0000-0000-0000-000000000000", "message": "x"})
