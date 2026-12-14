@@ -47,6 +47,12 @@ Before this change, an old chat showed only the reply text and the cards. A pick
 
 When a chat was deleted, for example by a database restore, a message sent from its open tab failed with "Session not found". Now the screen starts a new chat with that message, and a short note says why. Opening a deleted chat goes to a new chat with the same kind of note.
 
+### 2026-12-14 — Insights starts closed, and the text box follows the chat language
+
+Insights is a view for the developer: the context, the memory, the rules, and the cost. A person who wants dinner does not need it, so now it starts closed on every screen, and the Insights button opens it. Before, it started open on a wide screen.
+
+The text box under the chat ("Tell me what you'd like to eat…") was always in English, even under a Portuguese reply. It is part of the conversation, so now it follows the chat language, from `words.ts`. A new chat has no language yet, so it starts in English. Insights and the frame of the app stay in English.
+
 ## Not in this step
 
 - No memory groups on Insights yet.

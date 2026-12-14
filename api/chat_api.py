@@ -337,7 +337,9 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
         # fails, the turn still runs (spec 015). One message has at most TURN_SECONDS in total.
         with safe_turn(tracing, str(request.session_id), request.message) as traced, time_limit(TURN_SECONDS):
             turn: dict = {}
-            language = loaded.get("language")
+            # The language of this message is known only after "read the message": the person can switch
+            # language in any message. Before that, the steps have no language, and the screen shows no words.
+            language: str | None = None
             async for mode, chunk in graph.astream(
                 {"session_id": str(request.session_id), "message": request.message,
                  "picked_id": request.recipe_id, **loaded, "steps": []},
@@ -347,7 +349,6 @@ def create_app(connect: Connect, model: ChatModel, tools: RecipeTools, images: I
                     turn = chunk
                     continue
                 for node, update in chunk.items():
-                    # The screen shows the steps in the session language, known after "read the message".
                     if isinstance(update, dict) and update.get("language"):
                         language = update["language"]
                     if on_step is not None:

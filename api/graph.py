@@ -393,6 +393,12 @@ def build_graph(model: ChatModel, tools: RecipeTools, estimator: Estimator, tran
             # Spec 015: the message was not read, so nothing ran. The reply asks the person to say it again.
             return {"reply": words.fixed("say_again", language), "quick_replies": [],
                     "steps": [_step("write the reply", "function", started)], **({"recipe": recipe} if recipe else {})}
+        if kind == "confirm" and not recipe:
+            # Nothing was picked. The code asks which one, so the reply can never say "shown below"
+            # when no recipe is shown. The options are the quick replies: one tap picks one.
+            options = turn.get("options", [])
+            return {"reply": words.fixed_reply(kind, language, options=options), "quick_replies": options[:3],
+                    "steps": [_step("write the reply", "function", started)]}
         # A "new" message starts a new topic, so the earlier messages are not sent.
         history = [] if kind == "new" else turn["history"]
         data = {

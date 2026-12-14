@@ -94,6 +94,13 @@ I added `avoid` next to `must_have` and `prefer`. Before, "no mushrooms" had no 
 
 When I split the specs, I saw a gap. I want the first search to be ordinary code, not the agent. But the code needs search words, and nothing wrote them. Before, only the agent wrote search words. Now this call also returns `search_words`, in English. The agent still writes its own words when it searches again.
 
+### 2026-12-12 — a pick must say which recipe
+
+In a test chat, I wrote "i want the option 2" after a compare. The model answered `kind: confirm`, but it left out `refers_to`. The code read the missing field as "no recipe", so no recipe and no picture were shown. Then the reply model still wrote "Great choice, it is shown below". Two changes:
+
+- The JSON schema now asks for `refers_to` every time. A `confirm` without `refers_to` is a broken answer, so the call tries again, like any broken answer (spec 015). An empty list is still fine: "I'll take it" means no recipe, and the reply asks which one.
+- When a pick has no recipe, or more than one, the code writes the reply: "Which one do you want?" with the options, in the chat language. The options are also the quick replies. No model writes this reply, so it can never say a recipe is shown when none is.
+
 ## Not in this step
 
 - No diet groups. That comes in the next step.

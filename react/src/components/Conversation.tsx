@@ -39,9 +39,10 @@ interface Props {
 
 export function Conversation({ items, language, quickReplies, sending, progress = [], error, notice, onSend, onPick }: Props) {
   const [draft, setDraft] = useState("");
-  // The session language is known after "read the message". Before, the chat language, or English.
-  const progressLanguage = progress.at(-1)?.language ?? language;
-  const done = stepNames(progress.map((s) => s.node), progressLanguage);
+  // The language of this message is known after "read the message": the person can switch language in
+  // any message. Before that, the screen shows only dots, so it never shows words in the wrong language.
+  const progressLanguage = progress.at(-1)?.language ?? null;
+  const done = progressLanguage ? stepNames(progress.map((s) => s.node), progressLanguage) : [];
   const log = useRef<HTMLDivElement>(null);
 
   // Keep the newest message in view.
@@ -95,7 +96,9 @@ export function Conversation({ items, language, quickReplies, sending, progress 
           <div className="bot" aria-live="polite">
             <span className="bot-avatar"><Leaf /></span>
             <div className="bot-body">
-              <p className="bot-text muted">{words(progressLanguage).thinking}</p>
+              {progressLanguage
+                ? <p className="bot-text muted">{words(progressLanguage).thinking}</p>
+                : <p className="bot-text muted typing" aria-label="…"><span /><span /><span /></p>}
               {done.length > 0 && (
                 <ul className="progress small muted" aria-label="Steps so far">
                   {done.map((name) => <li key={name}><Check size={12} />{name}</li>)}
@@ -118,7 +121,7 @@ export function Conversation({ items, language, quickReplies, sending, progress 
         <form className="composer-box" onSubmit={(e) => { e.preventDefault(); submit(draft); }}>
           <label htmlFor="composer" className="visually-hidden">Message TastyAI</label>
           <input id="composer" type="text" value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={2000}
-            placeholder="Tell me what you’d like to eat, compare options or pick a recipe…" disabled={sending} />
+            placeholder={words(language).placeholder} disabled={sending} />
           <button type="submit" aria-label="Send message" className="send" disabled={sending || !draft.trim()}>
             <Send />
           </button>

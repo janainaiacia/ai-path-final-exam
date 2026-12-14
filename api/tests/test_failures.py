@@ -50,6 +50,18 @@ def test_an_answer_that_does_not_fit_the_schema_is_a_broken_answer():
     assert models_of(model, READ) == [None, None] and result["kind"] == "new"
 
 
+def test_a_confirm_without_refers_to_is_a_broken_answer():
+    # "i want the option 2": the model said confirm, but left out which recipe. The code cannot guess it.
+    assert "refers_to" in ReadAnswer.model_json_schema()["required"]
+    with pytest.raises(ValueError):
+        ReadAnswer.model_validate_json('{"kind": "confirm", "language": "en"}')
+    assert ReadAnswer.model_validate_json('{"kind": "confirm", "refers_to": []}').refers_to == []
+    result, model, tools, _ = run({"kind": "confirm", "language": "en"}, {"kind": "confirm", "refers_to": [121648]},
+                                  shown=SHOWN)
+    assert models_of(model, READ) == [None, None]
+    assert result["recipe"]["id"] == 121648 and tools.gets == [[121648]]
+
+
 def test_when_every_try_of_the_read_fails_the_message_is_other_and_nothing_runs():
     for broken in (3, RuntimeError("the provider is down")):
         result, model, tools, _ = run(language="es", this_meal={"avoid": ["mushrooms"]}, broken={READ: broken})
@@ -251,6 +263,18 @@ def test_the_stream_sends_each_step_when_it_finishes_then_the_reply(client_for):
     assert len(events[-1]["reply"]["cards"]) == 3
     # The turn is saved like a POST /chat turn.
     assert [m["role"] for m in client.get(f"/sessions/{session}/messages").json()] == ["user", "assistant"]
+
+
+def test_a_message_in_another_language_has_no_language_before_it_is_read(client_for):
+    # The chat is in Spanish, and the person writes in English. Until "read the message", the screen
+    # cannot know the language of this message, so the first step has none, not the old "es".
+    client, _ = client_for(NEW, {"kind": "compare", "language": "en"})
+    session = client.post("/sessions").json()["id"]
+    client.post("/chat", json={"session_id": session, "message": "pollo"})
+    message = "How does the prep time of the first one compare to the second?"
+    with client.stream("POST", "/chat/stream", json={"session_id": session, "message": message}) as response:
+        steps = [e for line in response.iter_lines() if line and (e := json.loads(line))["type"] == "step"]
+    assert [s["language"] for s in steps[:2]] == [None, "en"]
 
 
 def test_the_stream_of_a_chat_that_does_not_exist_is_404(client_for):

@@ -25,6 +25,14 @@ def test_a_confirm_with_two_recipes_asks_which_one():
     assert result["options"] == ["Chicken Cacciatore", "Carl'S Chicken Cacciatore"]
 
 
+def test_a_confirm_with_no_recipe_gets_a_question_from_the_code_not_from_the_model():
+    # A model once wrote "Great choice, it is shown below" when nothing was picked. The code asks instead.
+    result, model, _ = run({"kind": "confirm", "refers_to": [4280, 384224]}, "I like both", SHOWN)
+    assert result["reply"] == "Which one do you want? Chicken Cacciatore, Carl'S Chicken Cacciatore"
+    assert result["quick_replies"] == ["Chicken Cacciatore", "Carl'S Chicken Cacciatore"]
+    assert "write the reply" not in model.names
+
+
 def test_a_confirm_with_one_recipe_opens_it():
     result, _, tools = run({"kind": "confirm", "refers_to": [384224]}, "the third one", SHOWN)
     assert result["recipe"]["id"] == 384224 and tools.gets == [[384224]]

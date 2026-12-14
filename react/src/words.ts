@@ -33,6 +33,8 @@ const EN = {
   pick: "I'll take {title}",
   // Spec 015: shown while a message runs, in the chat language once it is known.
   thinking: "TastyAI is thinking…",
+  // The text box under the chat. A new chat has no language yet, so it starts in English.
+  placeholder: "Tell me what you’d like to eat, compare options or pick a recipe…",
   // Spec 015: when every try of the translation failed, the recipe shows in English with this note.
   englishNote: "The translation is not available right now, so the recipe is in English.",
   // Spec 016: the checks on the Session trace screen. The names come from the Langfuse score names.
@@ -100,6 +102,7 @@ const WORDS: Record<string, Words> = {
     choose: "Elegir esta receta",
     pick: "Me quedo con {title}",
     thinking: "TastyAI está pensando…",
+    placeholder: "Dime qué te gustaría comer, compara opciones o elige una receta…",
     englishNote: "La traducción no está disponible ahora, así que la receta está en inglés.",
     checks: "Comprobaciones",
     checking: "Comprobando…",
@@ -158,6 +161,7 @@ const WORDS: Record<string, Words> = {
     choose: "Escolher esta receita",
     pick: "Vou escolher {title}",
     thinking: "TastyAI está pensando…",
+    placeholder: "Diga o que você gostaria de comer, compare opções ou escolha uma receita…",
     englishNote: "A tradução não está disponível agora, então a receita está em inglês.",
     checks: "Verificações",
     checking: "Verificando…",

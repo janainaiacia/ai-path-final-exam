@@ -175,7 +175,11 @@ describe("the app", () => {
       ],
     }]);
     render(<App />);
+    // Insights is a view for the developer: it starts closed, and its button opens it.
+    expect(screen.queryByRole("complementary", { name: "Insights" })).toBeNull();
+    fireEvent.click(screen.getByLabelText("Show insights"));
     expect(screen.getByText("What would you like to eat today?")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Tell me what you’d like to eat, compare options or pick a recipe…")).toBeTruthy();
     expect(screen.getByText("No reply yet. Time, tokens, cost and models show up after a reply.")).toBeTruthy();
 
     fireEvent.click(screen.getByText("Una cena vegana en 20 minutos"));
@@ -186,6 +190,8 @@ describe("the app", () => {
     expect(screen.getAllByText("Pizza baja en carbohidratos").length).toBeGreaterThan(0);
     expect(screen.getByText("Español, detected automatically")).toBeTruthy();
     expect(screen.getByText("¿Algo más rápido?")).toBeTruthy();
+    // The text box under the chat follows the chat language too.
+    expect(screen.getByPlaceholderText("Dime qué te gustaría comer, compara opciones o elige una receta…")).toBeTruthy();
 
     const insights = screen.getByRole("complementary", { name: "Insights" });
     expect(within(insights).getByText("5.9 s")).toBeTruthy();
@@ -245,8 +251,11 @@ describe("the app", () => {
     fireEvent.click(screen.getByLabelText("Send message"));
     await waitFor(() => expect(stream).toBeTruthy());
 
-    // "load person's memory" is not shown. After "read the message", the language is known.
+    // Before "read the message", the language is not known: only dots, no words.
     send({ type: "step", node: "load person's memory", language: null });
+    await screen.findByLabelText("…");
+    expect(screen.queryByText(/thinking|pensando/)).toBeNull();
+    // After "read the message", the language is known. "load person's memory" is not shown.
     send({ type: "step", node: "read the message", language: "es" });
     send({ type: "step", node: "search", language: "es" });
     const steps = await screen.findByLabelText("Steps so far");
@@ -416,12 +425,12 @@ describe("switching chats while a reply is on its way", () => {
     await screen.findByText("Chat A");
     fireEvent.change(screen.getByLabelText("Message TastyAI"), { target: { value: "Pasta please" } });
     fireEvent.click(screen.getByLabelText("Send message"));
-    await screen.findByText("TastyAI is thinking…");
+    await screen.findByLabelText("…");
 
     // The person opens chat B before the reply of chat A arrives.
     window.location.hash = `#/s/${B}`;
     await screen.findByText("Soup for B.");
-    expect(screen.queryByText("TastyAI is thinking…")).toBeNull();
+    expect(screen.queryByLabelText("…")).toBeNull();
     expect((screen.getByLabelText("Message TastyAI") as HTMLInputElement).disabled).toBe(false);
 
     replySaved = true;
@@ -493,6 +502,7 @@ describe("memory in Insights", () => {
     memoryApi();
     window.location.hash = `#/s/${A}`;
     render(<App />);
+    fireEvent.click(screen.getByLabelText("Show insights"));
     await screen.findByText("Mira estas.");
     expect(within(part("This chat")).getByText("No mushrooms")).toBeTruthy();
     expect(within(part("This chat")).getByText("Recipes on screen · 2")).toBeTruthy();
@@ -521,6 +531,7 @@ describe("memory in Insights", () => {
     vi.stubGlobal("confirm", vi.fn(() => true));
     window.location.hash = `#/s/${A}`;
     render(<App />);
+    fireEvent.click(screen.getByLabelText("Show insights"));
     await within(insights()).findByText("spicy");
 
     fireEvent.click(within(insights()).getByLabelText("Remove spicy"));
@@ -547,6 +558,7 @@ describe("memory in Insights", () => {
       url.endsWith("/chat/stream") ? streamed(replies.shift()) : fetchMemory(url, init)));
     window.location.hash = `#/s/${A}`;
     render(<App />);
+    fireEvent.click(screen.getByLabelText("Show insights"));
     await screen.findByText("Mira estas.");
     expect(within(insights()).queryByText("new")).toBeNull();
     fireEvent.change(screen.getByLabelText("Message TastyAI"), { target: { value: "Soy alérgica al camarón" } });
