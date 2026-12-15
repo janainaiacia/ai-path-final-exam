@@ -2,6 +2,8 @@
 
 A chat assistant that helps a person choose a meal from the RecipeNLG recipes. The person writes in their own language, gets a few suggestions, can compare them or ask for changes, and picks one. Then they get the full recipe in their language, with an estimate of time and nutrition and a picture of the dish.
 
+[![Demo video (10 min): click to watch](docs/demo-video.jpg)](https://drive.google.com/file/d/1xNM0TNUgAwq5bV8sTQNTPCIOLfPY9AmF/view?usp=sharing)
+
 ## Where to start
 
 - **[Demo video](https://drive.google.com/file/d/1xNM0TNUgAwq5bV8sTQNTPCIOLfPY9AmF/view?usp=sharing) (10 min):** the architecture, a live session in Portuguese and English, the traces and scores on Langfuse, and the main code.
